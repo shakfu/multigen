@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include <stdbool.h>
 #include "multigen_error_handling.h"
 
@@ -109,6 +110,25 @@ char* multigen_strdup(const char* str);
  * Used for f-string formatting
  */
 char* multigen_int_to_string(long long value);
+
+/**
+ * Python str indexing: a new one-character string; a negative index counts from the end.
+ * Raises IndexError when out of range.
+ */
+char* multigen_str_index(const char* s, long long index);
+
+/**
+ * Python str slicing s[start:stop]: a new string. Negative bounds count from
+ * the end, and both bounds clamp to [0, len]; pass LLONG_MAX for an omitted stop.
+ */
+char* multigen_str_slice(const char* s, long long start, long long stop);
+
+/**
+ * Python int(s) in base 10: surrounding whitespace, a sign and single
+ * underscores between digits are accepted. Raises ValueError on any other
+ * text, and on a value outside long long, which Python would accept.
+ */
+long long multigen_str_to_int(const char* s);
 
 /**
  * Convert float to string (caller must free result)

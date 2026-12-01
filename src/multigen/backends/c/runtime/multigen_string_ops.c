@@ -357,6 +357,86 @@ char* multigen_int_to_string(long long value) {
     return result;
 }
 
+char* multigen_str_index(const char* s, long long index) {
+    long long size = (long long)strlen(s);
+    if (index < 0) {
+        index += size;
+    }
+    if (index < 0 || index >= size) {
+        mgen_throw(MGEN_ERROR_INDEX, "string index out of range");
+    }
+    char* result = malloc(2);
+    if (!result) {
+        mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate memory for string index");
+    }
+    result[0] = s[index];
+    result[1] = '\0';
+    return result;
+}
+
+static long long multigen_clamp_bound(long long bound, long long size) {
+    if (bound < 0) {
+        bound += size;
+        return bound < 0 ? 0 : bound;
+    }
+    return bound > size ? size : bound;
+}
+
+char* multigen_str_slice(const char* s, long long start, long long stop) {
+    long long size = (long long)strlen(s);
+    start = multigen_clamp_bound(start, size);
+    stop = multigen_clamp_bound(stop, size);
+    long long length = stop > start ? stop - start : 0;
+    char* result = malloc((size_t)length + 1);
+    if (!result) {
+        mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate memory for string slice");
+    }
+    memcpy(result, s + start, (size_t)length);
+    result[length] = '\0';
+    return result;
+}
+
+long long multigen_str_to_int(const char* s) {
+    const char* p = s;
+    while (isspace((unsigned char)*p)) {
+        p++;
+    }
+    bool negative = *p == '-';
+    if (*p == '+' || *p == '-') {
+        p++;
+    }
+    unsigned long long value = 0;
+    unsigned long long limit = negative ? (unsigned long long)LLONG_MAX + 1 : (unsigned long long)LLONG_MAX;
+    bool overflow = false;
+    int digits = 0;
+    for (;; p++) {
+        if (isdigit((unsigned char)*p)) {
+            unsigned digit = (unsigned)(*p - '0');
+            if (value > (limit - digit) / 10) {
+                overflow = true;
+            } else {
+                value = value * 10 + digit;
+            }
+            digits++;
+        } else if (!(*p == '_' && digits > 0 && isdigit((unsigned char)p[1]))) {
+            break;
+        }
+    }
+    while (isspace((unsigned char)*p)) {
+        p++;
+    }
+    char message[256];
+    if (digits == 0 || *p != '\0') {
+        snprintf(message, sizeof(message), "invalid literal for int() with base 10: '%s'", s);
+        mgen_throw(MGEN_ERROR_VALUE, message);
+    }
+    if (overflow) {
+        snprintf(message, sizeof(message), "int() of '%s' does not fit in 64 bits", s);
+        mgen_throw(MGEN_ERROR_VALUE, message);
+    }
+    return negative ? (long long)(0 - value) : (long long)value;
+}
+
 char* multigen_float_to_string(double value) {
     // Allocate enough space for float representation
     // Use 32 chars to handle most float values

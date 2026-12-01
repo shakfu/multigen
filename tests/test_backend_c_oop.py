@@ -31,8 +31,8 @@ class Point:
 
         # Check constructor
         assert "Point Point_new(long long x, long long y)" in c_code
-        assert "obj.x = x;" in c_code
-        assert "obj.y = y;" in c_code
+        assert "self->x = x;" in c_code
+        assert "self->y = y;" in c_code
         assert "return obj;" in c_code
 
     def test_class_with_methods(self):
@@ -57,7 +57,7 @@ class Calculator:
 
         # Check constructor
         assert "Calculator Calculator_new(long long initial)" in c_code
-        assert "obj.value = initial;" in c_code
+        assert "self->value = initial;" in c_code
 
         # Check methods
         assert "long long Calculator_add(Calculator* self, long long x)" in c_code
@@ -168,8 +168,8 @@ class Mixed:
 
         assert "double typed_var;" in c_code
         assert "long long inferred_var;" in c_code
-        assert "obj.typed_var = 1.5;" in c_code
-        assert "obj.inferred_var = (param * 2);" in c_code
+        assert "self->typed_var = 1.5;" in c_code
+        assert "self->inferred_var = (param * 2);" in c_code
 
 
 class TestPy2COOPAdvanced:

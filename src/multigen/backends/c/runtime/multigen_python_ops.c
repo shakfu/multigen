@@ -59,6 +59,49 @@ double multigen_abs_float(double value) {
     return fabs(value);
 }
 
+long long multigen_round(double x) {
+    if (!isfinite(x)) {
+        mgen_throw(MGEN_ERROR_VALUE, isnan(x) ? "cannot convert float NaN to integer"
+                                              : "cannot convert float infinity to integer");
+    }
+    // The default rounding mode is round-half-to-even, as Python's round() is.
+    double rounded = nearbyint(x);
+    if (rounded < -9223372036854775808.0 || rounded >= 9223372036854775808.0) {
+        mgen_throw(MGEN_ERROR_VALUE, "round() result does not fit in 64 bits");
+    }
+    return (long long)rounded;
+}
+
+long long multigen_ord_str(const char* s) {
+    const unsigned char* p = (const unsigned char*)s;
+    int length = p[0] < 0x80 ? 1 : (p[0] >> 5) == 0x6 ? 2 : (p[0] >> 4) == 0xE ? 3 : (p[0] >> 3) == 0x1E ? 4 : 0;
+    long long code = length == 1 ? p[0] : p[0] & (0x7F >> length);
+    for (int i = 1; i < length; i++) {
+        if ((p[i] & 0xC0) != 0x80) {
+            length = 0;
+            break;
+        }
+        code = (code << 6) | (p[i] & 0x3F);
+    }
+    if (length == 0) {
+        mgen_throw(MGEN_ERROR_VALUE, "ord() of invalid UTF-8");
+    }
+    if (p[0] == '\0' || p[length] != '\0') {
+        mgen_throw(MGEN_ERROR_TYPE, "ord() expected a character");
+    }
+    return code;
+}
+
+int multigen_qsort_cmp_int(const void* a, const void* b) {
+    long long x = *(const long long*)a, y = *(const long long*)b;
+    return (x > y) - (x < y);
+}
+
+int multigen_qsort_cmp_double(const void* a, const void* b) {
+    double x = *(const double*)a, y = *(const double*)b;
+    return (x > y) - (x < y);
+}
+
 /**
  * Python min() and max() implementations
  */

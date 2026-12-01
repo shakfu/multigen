@@ -11,7 +11,8 @@ from ..base import AbstractBuilder
 # program touching a string-keyed map failed to build on an implicit
 # declaration. Requesting POSIX keeps ISO C11 semantics and declares them.
 _POSIX_FEATURE_TEST = "-D_POSIX_C_SOURCE=200809L"
-_BASE_FLAGS = ["-Wall", "-Wextra", _POSIX_FEATURE_TEST, "-O2"]
+# A call without a prototype is invalid since C99; gcc before 14 only warns and miscompiles it.
+_BASE_FLAGS = ["-Wall", "-Wextra", "-Werror=implicit-function-declaration", _POSIX_FEATURE_TEST, "-O2"]
 # The runtime's float // and % call fmod and floor, which live in libm.
 _BASE_LIBRARIES = ["m"]
 

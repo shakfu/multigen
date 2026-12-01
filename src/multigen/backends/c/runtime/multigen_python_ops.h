@@ -52,6 +52,24 @@ long long multigen_abs_int(long long value);
 double multigen_abs_float(double value);
 
 /**
+ * Python round(x) of a float: half to even. Raises ValueError on NaN, infinity
+ * or a result outside long long.
+ */
+long long multigen_round(double x);
+
+/**
+ * Python ord(s): the code point of a one-character UTF-8 string.
+ * Raises TypeError when s is not exactly one character, ValueError on invalid UTF-8.
+ */
+long long multigen_ord_str(const char* s);
+
+/**
+ * qsort comparators for sorted() on list[int] and list[float].
+ */
+int multigen_qsort_cmp_int(const void* a, const void* b);
+int multigen_qsort_cmp_double(const void* a, const void* b);
+
+/**
  * Python // and % on ints: round toward negative infinity, not zero.
  * Raise ZeroDivisionError on b == 0 and RuntimeError when LLONG_MIN // -1 overflows.
  */

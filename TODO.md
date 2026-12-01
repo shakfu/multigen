@@ -39,7 +39,22 @@
 
 - [ ] **LLVM `print(len(xs))` fails**: "Print for type IRDataType.VOID not implemented".
 
-- [ ] **Dict iteration order is unaudited in C, Haskell and OCaml.** Haskell's `Data.Map` iterates in key order, not insertion order. LLVM, C++, Rust and Go record insertion order.
+- [ ] **Dict iteration order is unaudited in Haskell and OCaml.** Haskell's `Data.Map` iterates in key order, not insertion order. LLVM, C++, Rust and Go record insertion order.
+
+- [ ] **C dict iteration is wrong or missing (REVIEW_C.md H7, H12).** Decision needed first: insertion-ordered maps, refuse iteration, or document hash order.
+  - H12: `.keys()` on an int-keyed dict yields hash order. Inserting `50 3 17 1000 2` iterates as `1000 50 2 17 3`.
+  - H7: a `str`-keyed dict cannot be iterated; the runtime map has no iterator.
+  - `for k in d` without `.keys()` does not compile.
+  - Probes `h07_dict_str_keys_iteration` and `h12_dict_iteration_order` are strict xfails.
+
+- [ ] **C type gaps.**
+  - `set[str]` maps to `set_int`.
+  - A call to a function not yet converted is typed `int`.
+  - `f([1, 2])` to a `list[float]` parameter does not compile.
+  - Unannotated retyping (`t = 1; t = 2.5`) keeps the first type.
+  - `int(str)` raises ValueError above 64 bits, where Python succeeds. Tied to the overflow contract above.
+
+- [ ] **C names that collide with libc or runtime functions are not escaped** (`printf`, `strlen`, the runtime's `print` macro). C keywords are.
 
 - [ ] **`.items()` unpacking is narrower on some backends.** C and LLVM accept only `dict[int, int]` in comprehensions (and no string-keyed maps anywhere); Go and C reject a loop name already bound outside the loop; Rust rejects mutating the dict inside its own loop. Each refuses rather than miscompiles.
 
@@ -52,6 +67,12 @@
 - [ ] **TypeScript represents Python `int` as `number`**, losing precision above `2**53`, and its builder passes `--no-check`, so generated type errors are never caught.
 
 ## Low
+
+- [ ] **C `cstr_from` copies leak.** List literals and comprehensions of `str` copy each element and never drop it.
+
+- [ ] **C `sum` of an empty `list[float]` prints `0.0`**; Python prints `0`.
+
+- [ ] **A C `set[float]` may hold both `0.0` and `-0.0`**; Python treats them as one key.
 
 - [ ] **Direct compilation discards compiler stderr.** The pipeline reports only `Direct compilation failed`; diagnosing it means rerunning the toolchain by hand.
 

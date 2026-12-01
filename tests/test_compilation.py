@@ -169,7 +169,6 @@ KNOWN_FAILURES: dict[tuple[str, str], str] = {
         "containers.py",
     ): "generation: C backend does not support: Only for loops with range() or container iteration supported",
     ("c", "comprehension_filters.py"): "generation: Non-range iterables in dict comprehensions not yet supported",
-    ("c", "assignment_targets.py"): "compile: expected expression before '{' token",
     ("cpp", "test_dict_comprehension.py"): "compile: 'str' was not declared in this scope; did you mean 'std'?",
     ("cpp", "test_math_import.py"): "compile: 'math' was not declared in this scope",
     ("cpp", "test_string_membership.py"): "compile: 'std::string' has no member named 'count'",

@@ -128,6 +128,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Fixed
 
+- **C backend refuses constructs it mistranslated** (REVIEW_C.md priority 1). Each built and ran with wrong output, or crashed: `while`/`for` with `else`, `str` indexing (yielded a char code), `min`/`max`/`sum` (scalars passed to array helpers), `__init__` statements other than `self.x = ...` (dropped), `with` on anything but a single `open()`, and slices with a negative or non-literal step. Refusal over translation where the fix needs work queued in later priorities.
+
+- **C formatting, fields and slices.** f-string fields and `str()` were typed by variable name, so floats and bools printed as pointers and an int named `name` crashed; they now dispatch on the inferred type and refuse unknown types. `abs()` of a float truncated. A field assigned from an `__init__` parameter ignored its annotation and became `int`, and fields of a struct local were untyped when read, so `//` and `%` on them used C semantics. `with open()` on a missing file skipped the body; it now raises `FileNotFoundError`, or the error matching `errno`. Slice bounds were not clamped, so `xs[1:10]` read past the end. Probes in `tests/test_c_differential_probes.py`.
+
+- **C local scoping** (REVIEW_C.md priority 2). Name types and declarations persisted across functions, so a local's earlier use in another function left it undeclared or mistyped; they now reset per function, including the type engine's results. A local first bound inside a block and used outside it was declared in the block; it is now declared at function scope, and refused if it is not a scalar. Re-annotating a name with the same type redeclared it; with a different type it is refused, because the type engine merged both into one. Generated temps (`i`, `result`, ...) could shadow user names and now carry a `__mgen_` prefix.
+
+- **C `range()` in comprehensions and `yield from`** (REVIEW_C.md S3). Five copies of the `range()` lowering became one. Dict and set comprehensions and `yield from` ignored a negative step, so `{x for x in range(6, 0, -3)}` was empty. Comprehension bounds are now evaluated once, and a zero step raises there too.
+
+- **C `for ... in range()`** (REVIEW_C.md priority 6). The stop and step expressions were re-evaluated each iteration, and the loop variable was the C counter. A body that appended to the list in `range(len(xs))` looped forever; reassigning the loop variable or the stop name ended the loop early. A stop or step that may change is now evaluated once, and a body that rebinds the loop variable gets a separate counter. A zero step raises `ValueError` (a literal zero is refused); it looped forever.
+
+- **C builtins and method parameters** (REVIEW_C.md S8, H11). A builtin the backend did not handle was emitted as a C call of the same name. `round` bound to libc, which rounds half away from zero, so `round(2.5)` printed 3; `ord` failed to link; `sorted` did not compile. `ord`, `round` and `sorted` of a `list[int]` or `list[float]` local are now translated, and every other unhandled builtin is refused. Method parameters and returns kept the annotation text, so `xs: list[int]` emitted `list[long long]`. They now use the same typing as free functions. A method that mutates a container parameter is refused, because only free functions write the change back.
+
+- **C names, fields and `int()` of a str** (REVIEW_C.md M2, M4, M6, S6). A local assigned from a float field was declared `long long`, truncating it. `int("12")` cast the pointer to an integer; it now parses the text and raises `ValueError` as Python does, plus on values outside 64 bits. `float()` of a str is refused. A free function with a parameter named `self` and an underscore in its name used `self->`, which did not compile; `->` now follows the local's type. A C keyword used as a name, such as `long` or `char`, produced invalid C; it is renamed, and binding `int`, `float` or `bool` is refused.
+
+- **C float containers** (REVIEW_C.md H9, H10, M3). Comprehensions over a container read every element as `int`, so `[x * 2.0 for x in xs]` over `list[float]` produced garbage. `set[float]` was declared `set_int`, which truncated elements. An unannotated empty dict was typed `map_str_int` without the pointer form that map requires, so it never compiled, and float values became `int`. `xs[i]` and `d[k]` on float containers printed as `int`. `dict[str, float]` is refused, because the runtime has no such map.
+
+- **C container declarations are emitted after conversion.** They were generated before any function body, so a container type chosen during conversion, such as an unannotated list or dict, was never declared. They are now generated after the bodies and placed in the same position, ahead of the structs.
+
+- **C list literals and `pop()`** (REVIEW_C.md C14, H8). A list literal outside an annotated assignment, such as a call argument or an unannotated local, became `{0}`. That was empty at best and did not compile at worst, and nested rows of an annotated `list[list[int]]` were dropped the same way. Such a literal now builds its vector in place when its elements are int, float or str of one type, and is refused otherwise. Non-empty dict and set literals there are refused. `pop()` emitted two statements, so it did not compile inside an expression, and read past the start of an empty list; it now raises `IndexError`. It is refused on lists other than `list[int]` and `list[float]`, where popping frees the returned element.
+
+- **C comments, default `main` and string slices** (REVIEW_C.md M9, M10, H4). An assert message became a `//` comment, so a newline in it put the rest into the code; a `*/` in a docstring did the same. Both are now block comments with `*/` broken. The generated `main` was skipped when any output contained the substring `main`, so `def domain()` failed to link; it now checks for a function named `main`, and prints nothing, as Python does. String slices called an undefined `mgen_substring`; they now clamp bounds as Python does, and a step is refused.
+
+- **C `min`, `max`, `sum` and `str` indexing** (REVIEW_C.md priority 5). These were refused under priority 1, and before that miscompiled.
+  - `min` and `max` take two or more arguments that are all `int` or all `float`, each evaluated once, or one `list[int]` or `list[float]` variable. An empty list raises `ValueError`. Mixed `int` and `float` arguments are refused, because Python returns the winning argument with its own type.
+  - `sum` takes one such list. `sum` of an empty `list[float]` prints `0.0` where Python prints `0`.
+  - `s[i]` yields a one-character string through the new runtime function `multigen_str_index`, and raises `IndexError` out of range.
+  - `multigen_string_ops.h` is now always included: includes are emitted before conversion, so a helper chosen during conversion was undeclared.
+  - `str + str` is formatted as a string by `print`.
+
+- **C classes** (REVIEW_C.md priority 4).
+  - `__init__` runs in full as a method on a zeroed local, so control flow and locals in it are kept. Before, only top-level `self.x = ...` survived; priority 1 had refused the rest. A `return` or `try` in `__init__` is refused.
+  - Field types are inferred with the parameters in scope, from every assignment in `__init__`. An `int` and a `float` assignment make a `double` field; other conflicts are refused.
+  - `p = P(...)`, or a method returning `P`, types the local as `P`. It was `long long` and did not compile.
+  - `self.m()` resolves against the class. It emitted an undefined `self_m`.
+  - Inside methods, `self.attr` takes the current class's field type. A field name shared with another class could take that class's type.
+  - Method return types are recorded, so a float returned from `try` in a method is no longer truncated.
+  - Structs are forward-declared and ordered by the structs they hold by value. Every method has a prototype, so a class may be used before its definition.
+  - A class without `__init__` gets a zeroed constructor.
+  - A comparison assigned to an unannotated name or a field is typed `bool`.
+
+- **C forward calls** (REVIEW_C.md priority 3). No prototypes were emitted, so a call to a function defined later relied on implicit declaration. It defaulted the return type to `int`, so a `float` return failed to compile, and it passed a mutated container by value to a pointer parameter, which is undefined behaviour. Every function now gets a prototype; one that names a class type follows that class's struct. The builder adds `-Werror=implicit-function-declaration`, so a missing prototype fails the build on gcc older than 14 too.
+
 - **C exceptions.** An exception no handler matched was dropped, so the program continued and exited 0. `except Exception` caught only `raise Exception`. A `raise` inside a handler jumped back to that handler's own frame. A `return` inside `try` left its frame active. Locals assigned in `try` read stale values at `-O2`, because C leaves non-`volatile` locals indeterminate after `longjmp`.
 
 - **Rust.** A bare `raise` emitted `panic!()`, a new payload no typed handler matched. `except Exception` did not compile. A rebound by-value parameter was not declared `mut`.
@@ -326,6 +368,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **LLVM failed on any program with more than one `print` call** (`DuplicatedNameError: printf`). The builtin cache was checked under `print` but stored under `printf`. The benchmarks each print once, which hid it.
 
 ### Removed
+
+- The C emitter's unreachable `_emit_*_enhanced`, `_emit_*_basic`, `_infer_simple_types` and `_uses_containers` paths (REVIEW_C.md S1). `emit_function`, required by `AbstractEmitter` but never called, now delegates to the converter instead of a path that returned `0` for unknown expressions.
 
 - The duplicate `MGEN_TRY` / `MGEN_EXCEPT` / `MGEN_FINALLY` / `MGEN_END_TRY` family from `multigen_python_ops.h`. Nothing emitted it and it broke the family that is emitted.
 

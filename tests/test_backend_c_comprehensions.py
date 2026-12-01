@@ -199,9 +199,12 @@ def loop_sum(d: dict[int, int]) -> int:
     return total
 """
         c_code = self.converter.convert_code(python_code)
-        assert "for (map_int_int_iter it = map_int_int_begin(&d); it.ref; map_int_int_next(&it))" in c_code
-        assert "long long k = it.ref->first;" in c_code
-        assert "long long v = it.ref->second;" in c_code
+        assert (
+            "for (map_int_int_iter __mgen_it = map_int_int_begin(&d); __mgen_it.ref; map_int_int_next(&__mgen_it))"
+            in c_code
+        )
+        assert "long long k = __mgen_it.ref->first;" in c_code
+        assert "long long v = __mgen_it.ref->second;" in c_code
         assert "typeof" not in c_code
 
     def test_dict_comprehension_items(self):
@@ -212,9 +215,9 @@ def filtered(d: dict[int, int]) -> int:
     return len(f)
 """
         c_code = self.converter.convert_code(python_code)
-        assert "long long k = it.ref->first;" in c_code
-        assert "long long v = it.ref->second;" in c_code
-        assert "if ((v > 20)) map_int_int_insert(&dict_result, k, v);" in c_code
+        assert "long long k = __mgen_it.ref->first;" in c_code
+        assert "long long v = __mgen_it.ref->second;" in c_code
+        assert "if ((v > 20)) map_int_int_insert(&__mgen_dict_result, k, v);" in c_code
         assert "typeof" not in c_code
 
     def test_list_comprehension_items(self):
@@ -224,8 +227,8 @@ def pair_list(d: dict[int, int]) -> list:
     return [k + v for k, v in d.items()]
 """
         c_code = self.converter.convert_code(python_code)
-        assert "map_int_int_iter it = map_int_int_begin(&d)" in c_code
-        assert "vec_int_push(&result, (k + v));" in c_code
+        assert "map_int_int_iter __mgen_it = map_int_int_begin(&d)" in c_code
+        assert "vec_int_push(&__mgen_result, (k + v));" in c_code
 
     def test_items_string_keys_rejected(self):
         """String-keyed maps use the fallback map type, which items() unpacking does not support."""
@@ -325,7 +328,7 @@ def test_multiple_conditions() -> set:
 """
         c_code = self.converter.convert_code(python_code)
 
-        assert "if ((((x > 2)) && ((x < 8)))) set_int_insert(&set_result, x);" in c_code
+        assert "if ((((x > 2)) && ((x < 8)))) set_int_insert(&__mgen_set_result, x);" in c_code
 
 
 class TestComprehensionsIntegration:

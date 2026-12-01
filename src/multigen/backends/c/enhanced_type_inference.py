@@ -534,7 +534,8 @@ class EnhancedTypeInferenceEngine:
                 return f"map_{key_suffix}_{val_suffix}"
             return "map_str_int"  # Default fallback
         elif python_type.startswith(("set[", "Set[")):
-            return "set_int"  # Default
+            # set[float] as set_int truncated every element.
+            return "set_double" if python_type[4:-1].strip() == "float" else "set_int"
         elif python_type in ["list"]:
             return "vec_int"  # Use actual STC type, not placeholder
         elif python_type in ["dict"]:
