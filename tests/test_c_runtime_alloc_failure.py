@@ -47,7 +47,7 @@ int main(void) {
     fail_alloc = 0;
     vec_int b = vec_int_init();
     size_t cap = b.capacity;
-    for (size_t i = 0; i < cap; i++) vec_int_push(&b, (int)i);
+    for (size_t i = 0; i < cap; i++) vec_int_push(&b, (long long)i);
     fail_alloc = 1;
     vec_int_push(&b, 99);
     if (b.size != cap || b.capacity != cap) return 20;
@@ -56,7 +56,7 @@ int main(void) {
     if (b.size != cap + 1 || b.data[cap] != 99) return 21;
 
     /* 3. Capacity doubling would overflow size_t: no realloc, no write. */
-    int dummy = 0;
+    long long dummy = 0;
     vec_int c;
     c.data = &dummy;
     c.capacity = SIZE_MAX / 2;
@@ -83,7 +83,15 @@ def _compile_and_run(tmp_path: Path, sources: list[Path], include_dirs: list[Pat
     driver = tmp_path / "driver.c"
     driver.write_text(DRIVER)
     exe = tmp_path / "driver"
-    cmd = ["gcc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-include", str(inject)]
+    cmd = [
+        "gcc",
+        "-std=c11",
+        "-D_POSIX_C_SOURCE=200809L",
+        "-Wall",
+        "-Werror=incompatible-pointer-types",
+        "-include",
+        str(inject),
+    ]
     cmd += [f"-I{d}" for d in include_dirs]
     cmd += [str(driver), *map(str, sources), str(RUNTIME / "multigen_error_handling.c"), "-o", str(exe)]
     build = subprocess.run(cmd, capture_output=True, text=True)

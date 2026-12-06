@@ -228,6 +228,26 @@ def _qualify_try_assigned(line: str, names: set[str]) -> str:
     return f"{indent}{declared} {name}{line[match.end() :]}"
 
 
+_LOCAL_DECLARATION = re.compile(r"^(\s*)([A-Za-z_]\w*\*?) (\w+)(?: = .*)?;$")
+
+
+def _escape_struct_locals(lines: list[str], function: ast.FunctionDef) -> list[str]:
+    """Keep non-scalar locals of a function with try in memory across longjmp.
+
+    Covers every such local, not only those the try body names: `f(xs)` may
+    change `xs` through a by-pointer parameter.
+    """
+    if not any(isinstance(node, ast.Try) for node in ast.walk(function)):
+        return lines
+    escaped: list[str] = []
+    for line in lines:
+        escaped.append(line)
+        match = _LOCAL_DECLARATION.match(line)
+        if match and match.group(2) not in _VOLATILE_SCALARS and match.group(2) not in _C_KEYWORDS:
+            escaped.append(f"{match.group(1)}MGEN_ESCAPE(&{match.group(3)});")
+    return escaped
+
+
 class MultiGenPythonToCConverter:
     """Enhanced Python to C converter with MultiGen runtime integration."""
 
@@ -819,6 +839,7 @@ class MultiGenPythonToCConverter:
         body_lines[declarations_at:declarations_at] = self._hoisted_decls
 
         body_lines = [_qualify_try_assigned(line, try_assigned) for line in body_lines]
+        body_lines = _escape_struct_locals(body_lines, node)
 
         # For generators, add return at end
         if is_generator:
@@ -3404,6 +3425,7 @@ class MultiGenPythonToCConverter:
         body_lines[0:0] = self._hoisted_decls
         try_assigned = _names_assigned_in_try(method)
         body_lines = [_qualify_try_assigned(line, try_assigned) for line in body_lines]
+        body_lines = _escape_struct_locals(body_lines, method)
 
         body = "\n".join(f"    {line}" if line.strip() else "" for line in body_lines)
 

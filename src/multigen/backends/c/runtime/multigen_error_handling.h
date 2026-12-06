@@ -174,6 +174,11 @@ const char* mgen_current_exception_message(void);
  */
 void mgen_rethrow(void);
 
+// Takes an object's address so the compiler keeps it in memory, not registers.
+// C leaves a non-volatile local changed after setjmp indeterminate after longjmp
+// (C11 7.13.2.1p3); a struct cannot be volatile while passed to non-volatile APIs.
+#define MGEN_ESCAPE(ptr) __asm__ volatile("" : : "r"(ptr) : "memory")
+
 // Macros for try/catch syntax
 #define MGEN_TRY \
     do { \

@@ -292,6 +292,7 @@ KNOWN_FAILURES: dict[tuple[str, str], str] = {
 for _program in (
     "exc_bare_raise.py",
     "exc_catch_exception.py",
+    "exc_container_mutated_by_call.py",
     "exc_locals_survive.py",
     "exc_raise_in_handler.py",
     "exc_unmatched_propagates.py",
@@ -299,6 +300,7 @@ for _program in (
     KNOWN_FAILURES[("haskell", _program)] = "generation: Haskell backend does not support try/except"
     KNOWN_FAILURES[("llvm", _program)] = "generation: LLVM backend does not support try/except"
 KNOWN_FAILURES[("ocaml", "exc_locals_survive.py")] = "compile: a parameter assigned in a try body is not a ref"
+KNOWN_FAILURES[("ocaml", "exc_container_mutated_by_call.py")] = "runtime: a callee's append to a list parameter is lost"
 
 
 def _differential_params() -> list:

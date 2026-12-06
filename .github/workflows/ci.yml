@@ -69,6 +69,36 @@ jobs:
       - name: Unit and integration tests
         run: uv run pytest tests/ --ignore=tests/test_demos.py --ignore=tests/translation
 
+  # On macOS, `gcc` is clang. Clang only warns on incompatible pointer types and
+  # optimizes setjmp/longjmp code differently, so C bugs that pass under GCC can
+  # fail here. Toolchains the image lacks (e.g. OCaml) skip their tests.
+  test-macos:
+    name: Test (macOS, clang)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev --python 3.13
+
+      - name: Report toolchains
+        run: |
+          gcc --version | head -1
+          uv run python -c "
+          from multigen.backends.registry import registry
+          print('backends registered:', sorted(registry.list_backends()))"
+
+      - name: Unit and integration tests
+        run: uv run pytest tests/ --ignore=tests/test_demos.py --ignore=tests/translation
+
   generated-artifacts:
     name: Generated artifacts are current
     runs-on: ubuntu-latest
