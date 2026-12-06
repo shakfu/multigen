@@ -46,7 +46,7 @@ jobs:
       - name: Install the OCaml toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ocaml-nox
+          sudo apt-get install -y --no-install-recommends ocaml
 
       - name: Install dependencies
         run: uv sync --all-extras --dev
