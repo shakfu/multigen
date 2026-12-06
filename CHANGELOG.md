@@ -72,7 +72,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **Generated supported-syntax reference** (`make docs-syntax`) -- `docs/supported_syntax.md` is now the contract, with the feature table and diagnostic identifiers generated from the registry. A test regenerates and compares, so staleness is a build failure.
 
-- **Continuous integration** (`.github/workflows/ci.yml`) -- the repository had none. Tests on Python 3.13 and 3.14, generated-artifact freshness, end-to-end translation, every validation profile, and a clean-environment install of the built wheel.
+- **Continuous integration** (`.github/workflows/ci.yml`) -- the repository had none. Tests on Python 3.13 and 3.14, generated-artifact freshness, end-to-end translation, every validation profile, and a clean-environment install of the built wheel. A macOS job runs the tests under clang, which treats some C errors GCC rejects as warnings and optimizes `setjmp`/`longjmp` code differently.
 
 - **Per-language string-literal escapers** (`backends/converter_utils.py`) -- `escape_string_for_c_family`, `escape_string_for_rust`, `escape_string_for_haskell`, `escape_string_for_ocaml`. Each encodes control characters in a form its target parses unambiguously: three-digit octal for C-family (a `\x` escape is greedy in C), `\u{..}` for Rust (which has no octal escapes), and decimal with a `\&` separator for Haskell (whose numeric escapes are variable-length).
 
