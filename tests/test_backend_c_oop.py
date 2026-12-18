@@ -61,7 +61,7 @@ class Calculator:
 
         # Check methods
         assert "long long Calculator_add(Calculator* self, long long x)" in c_code
-        assert "self->value = (self->value + x);" in c_code
+        assert "self->value = multigen_add_int(self->value, x);" in c_code
         assert "return self->value;" in c_code
 
         assert "long long Calculator_get_value(Calculator* self)" in c_code
@@ -169,7 +169,7 @@ class Mixed:
         assert "double typed_var;" in c_code
         assert "long long inferred_var;" in c_code
         assert "self->typed_var = 1.5;" in c_code
-        assert "self->inferred_var = (param * 2);" in c_code
+        assert "self->inferred_var = multigen_mul_int(param, 2);" in c_code
 
 
 class TestPy2COOPAdvanced:
@@ -203,7 +203,7 @@ class Rectangle:
 
         # Check method returning calculation
         assert "long long Rectangle_area(Rectangle* self)" in c_code
-        assert "return (self->width * self->height);" in c_code
+        assert "return multigen_mul_int(self->width, self->height);" in c_code
 
     def test_method_with_control_flow(self):
         """Test methods containing control flow."""
@@ -334,7 +334,7 @@ class Accumulator:
         # Check method with for loop
         assert "long long Accumulator_sum_to_n(Accumulator* self, long long n)" in c_code
         assert "for (long long i = 0; i < n; i += 1)" in c_code
-        assert "self->total = (self->total + i);" in c_code
+        assert "self->total = multigen_add_int(self->total, i);" in c_code
 
     def test_class_with_function_calls(self):
         """Test class methods calling other functions."""
@@ -356,7 +356,7 @@ class Calculator:
         assert "long long helper_function(long long x)" in c_code
         assert "long long Calculator_calculate(Calculator* self, long long input)" in c_code
         assert "result = helper_function(input);" in c_code
-        assert "return (self->base + result);" in c_code
+        assert "return multigen_add_int(self->base, result);" in c_code
 
 
 @pytest.mark.parametrize(

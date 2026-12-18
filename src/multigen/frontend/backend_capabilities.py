@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 from .capability_probes import BASELINE, PROBES
 from .static_profile import DEFAULT_CONFIDENCE_THRESHOLD, StaticProfile
+from .subset_validator import FORM_EXCEPT_TUPLE, FORM_TRY_ELSE
 
 MATRIX_PATH = Path(__file__).with_name("backend_capabilities.json")
 
@@ -52,6 +53,12 @@ UNUSABLE = frozenset({REFUSES, DROPS, ERROR})
 # Run outcomes that condemn a feature. UNVERIFIED deliberately does not: an
 # absent compiler is a fact about this machine, not about the backend.
 UNUSABLE_RUN = frozenset({MISMATCH, BUILD_FAILED, CRASHED, HANGS})
+
+# Forms the shared validator refuses that a backend translates, each pinned by a
+# differential fixture. Keyed by backend; see StaticProfile.permitted_forms.
+PERMITTED_FORMS: dict[str, frozenset[str]] = {
+    "c": frozenset({FORM_TRY_ELSE, FORM_EXCEPT_TUPLE}),
+}
 
 BUILD_TIMEOUT_SECONDS = 120
 RUN_TIMEOUT_SECONDS = 15
@@ -202,6 +209,7 @@ def backend_profile(backend_name: str, matrix: Optional[dict[str, dict[str, dict
         confidence_threshold=DEFAULT_CONFIDENCE_THRESHOLD,
         warnings_are_errors=False,
         rejected_features=rejected,
+        permitted_forms=PERMITTED_FORMS.get(backend_name, frozenset()),
     )
 
 

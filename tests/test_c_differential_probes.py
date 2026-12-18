@@ -6,6 +6,7 @@ pipeline. A program listed in REFUSED must be refused with the given message;
 every other program must build and match CPython.
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,33 +20,56 @@ FIXTURES = Path(__file__).parent / "fixtures" / "differential_c"
 # Constructs the C backend cannot translate faithfully, keyed by fixture stem.
 # The value is a substring of the expected error.
 REFUSED: dict[str, str] = {
-    "c04_for_else": "for/else is not supported",
-    "c04_while_else": "while/else is not supported",
-    "c05_tuple_except": "Unsupported exception type",
-    "c06_try_else": "try/else is not supported",
+    "c53_bool_in_container": "containers of bool are not supported",
+    "c73_module_level_statement": "Module-level Expr statements are not supported",
+    "c74_set_operator": "a | b is not supported",
+    "c75_or_mixed_types": "n or 2.5 may yield double or int",
+    "c93_method_on_element": "rows[0].append() is not supported",
+    "c94_typevar": "TypeVar 'T' is not supported",
+    "c95_typevar_annotated": "TypeVar 'T' is not supported",
+    "c96_comprehension_two_fors": "Validation failed for Comprehensions",
+    "c97_with_without_as": "Context manager requires 'as' variable binding",
+    "c98_with_two_managers": "Multiple context managers in single 'with' not supported",
+    "c99_fstring_conversion_flag": "F-string conversion flags (!r, !s, !a) are not yet supported",
     "c07_with_non_open_manager": "with is only supported for open()",
     "c09_min_mixed_int_float": "min(1, 2.5) is not supported",
-    "c12_init_return": "return in __init__ of 'Box' is not supported",
     "c13_field_assigned_two_types": "Field 'v' of 'P' is assigned both",
     "c14_set_literal_unannotated": "Non-empty set literals are only supported in an annotated assignment",
+    "c27_set_loop_order_dependent": "Iterating over set 's' is only supported when the result does not depend on order",
+    "c41_int_literal_beyond_64_bits": "Integer literal 18446744073709551616 needs more than 64 bits",
     "h01_container_in_branch": "only int, float, bool and str locals",
     "h02_reannotate_other_type": "'x' is annotated as both float and int",
-    "h06_negative_step_slice": "Slice steps must be positive integer literals",
     "h11_method_mutates_list_param": "only free functions pass the change back",
-    "m03_dict_float_values": "dict[str, float] is not supported",
-    "p5_string_slice_step": "String slices with a step are not supported",
     "s06_bind_python_type_name": "Binding the name 'int' is not supported",
-    "s08_unhandled_builtin": "Built-in chr() is not supported",
+    "s08_unhandled_builtin": "Built-in divmod() is not supported",
+}
+
+# Programs whose last print needs a value C does not represent: an int beyond 64 bits, or a
+# complex number. Keyed by fixture stem; the value is a substring of the stderr message.
+# C must print every earlier line, then stop with exit status 1.
+STOPS: dict[str, str] = {
+    "c29_overflow_uncatchable": "int result of * needs more than 64 bits",
+    "c30_overflow_augmented": "int result of + needs more than 64 bits",
+    "c31_overflow_shift": "int result of << needs more than 64 bits",
+    "c32_overflow_int_of_str": "int() of '9223372036854775808' needs more than 64 bits",
+    "c33_overflow_float_to_int": "int result of a float conversion needs more than 64 bits",
+    "c34_overflow_negate": "int result of unary - needs more than 64 bits",
+    "c35_overflow_abs": "int result of abs() needs more than 64 bits",
+    "c36_overflow_pow": "int result of ** needs more than 64 bits",
+    "c37_overflow_floordiv": "int result of // needs more than 64 bits",
+    "c38_overflow_sum": "int result of + needs more than 64 bits",
+    "c48_stop_complex_pow": "multigen: a negative float to a non-integer power is complex",
+    "c49_stop_int_pow_negative": "multigen: int ** negative int gives a float",
+    "c66_stop_chr_surrogate": "multigen: chr() of a surrogate has no UTF-8 encoding",
+    "c52_stop_math_floor_beyond_64_bits": "int result of a float conversion needs more than 64 bits",
+    "c55_stop_float_sum_empty": "multigen: sum() of an empty list[float] is the int 0",
 }
 
 PROBES = sorted(p for p in FIXTURES.glob("*.py") if p.stem not in REFUSED)
 
 # Known failures, keyed by fixture stem. strict=True turns a fix into an XPASS
 # failure, so an entry must be deleted once its probe passes.
-KNOWN_FAILURES: dict[str, str] = {
-    "h07_dict_str_keys_iteration": "compile: unknown type name 'map_str_int_iter'",
-    "h12_dict_iteration_order": "run: keys in hash order, not insertion order",
-}
+KNOWN_FAILURES: dict[str, str] = {}
 
 
 def _params() -> list:
@@ -61,10 +85,10 @@ def _params() -> list:
     ]
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("program", _params())
-def test_c_probe_matches_cpython(program: Path, tmp_path: Path) -> None:
-    """Compiled stdout must equal CPython's, and both must agree on success."""
+def _check_probe(
+    program: Path, tmp_path: Path, compiler_flags: list[str] | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Build and run a probe; its stdout must equal CPython's, and both must agree on success."""
     from test_compilation import toolchain_available
 
     if not toolchain_available("c"):
@@ -75,20 +99,51 @@ def test_c_probe_matches_cpython(program: Path, tmp_path: Path) -> None:
     c_dir.mkdir()
     expected = subprocess.run([sys.executable, str(program)], capture_output=True, text=True, timeout=30, cwd=py_dir)
 
-    result = MultiGenPipeline(config=PipelineConfig(target_language="c", build_mode=BuildMode.DIRECT)).convert(
-        program, output_path=tmp_path
-    )
+    config = PipelineConfig(target_language="c", build_mode=BuildMode.DIRECT, compiler_flags=compiler_flags)
+    result = MultiGenPipeline(config=config).convert(program, output_path=tmp_path)
     assert result.success, result.errors
     executable = Path(result.executable_path or "")
     assert executable.is_file(), f"no executable at {executable}"
 
-    # C1 hangs, so the timeout is short and expiry is a failure.
+    # C1 hangs, so the timeout is short and expiry is a failure. Sanitized builds run several times slower.
+    timeout = 30 if compiler_flags else 5
     try:
-        proc = subprocess.run([str(executable)], capture_output=True, text=True, timeout=5, cwd=c_dir)
+        proc = subprocess.run([str(executable)], capture_output=True, text=True, timeout=timeout, cwd=c_dir, env=env)
     except subprocess.TimeoutExpired:
         pytest.fail("executable timed out")
+    if program.stem in STOPS:
+        assert expected.returncode == 0, expected.stderr
+        assert proc.stdout == "".join(expected.stdout.splitlines(keepends=True)[:-1]), proc.stderr
+        assert proc.returncode == 1
+        assert proc.stderr.startswith(("OverflowError: ", "multigen: ")), proc.stderr
+        assert STOPS[program.stem] in proc.stderr, proc.stderr
+        return proc
     assert proc.stdout == expected.stdout, proc.stderr
     assert (proc.returncode == 0) == (expected.returncode == 0), proc.stderr
+    return proc
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("program", _params())
+def test_c_probe_matches_cpython(program: Path, tmp_path: Path) -> None:
+    """Compiled stdout must equal CPython's, and both must agree on success."""
+    _check_probe(program, tmp_path)
+
+
+# Criterion 6 of docs/dev/c-exit-criteria.md. Opt-in (`make test-c-sanitize`): it rebuilds every probe.
+SANITIZE_FLAGS = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-g", "-O1"]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not os.environ.get("MULTIGEN_SANITIZE"), reason="set MULTIGEN_SANITIZE=1")
+@pytest.mark.parametrize("program", _params())
+def test_c_probe_is_sanitizer_clean(program: Path, tmp_path: Path) -> None:
+    """Built with ASan and UBSan, a probe still matches CPython and reports nothing."""
+    # Leaks are known (TODO.md: C string temporaries leak), so leak detection stays off until they are fixed.
+    env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1"}
+    proc = _check_probe(program, tmp_path, SANITIZE_FLAGS, env)
+    assert "runtime error:" not in proc.stderr, proc.stderr
+    assert "Sanitizer" not in proc.stderr, proc.stderr
 
 
 @pytest.mark.parametrize("name", sorted(REFUSED))
@@ -99,3 +154,18 @@ def test_c_probe_is_refused(name: str, tmp_path: Path) -> None:
     )
     assert not result.success
     assert any(REFUSED[name] in error for error in result.errors), result.errors
+
+
+@pytest.mark.parametrize("name", sorted(REFUSED))
+def test_c_probe_is_reported_by_check(name: str) -> None:
+    """`multigen check --profile c` reports each refusal before generation runs (criterion 1)."""
+    from multigen.backends.c.check import conversion_refusal
+    from multigen.frontend.static_profile import get_profile
+    from multigen.frontend.static_validation import StaticValidator
+
+    path = FIXTURES / f"{name}.py"
+    report = StaticValidator(get_profile("c")).validate_file(str(path))
+    diagnostics = report.diagnostics if not report.is_valid else [conversion_refusal(path.read_text())]
+    errors = [d for d in diagnostics if d is not None and d.is_error]
+    assert any(REFUSED[name] in d.message for d in errors), [d.message for d in errors]
+    assert all(d.span is not None for d in errors), "each refusal names its line"

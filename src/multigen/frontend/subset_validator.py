@@ -198,6 +198,9 @@ def _annotation_node_ids(tree: ast.AST) -> frozenset[int]:
             annotations.append(node.annotation)
         elif isinstance(node, ast.FunctionDef) and node.returns is not None:
             annotations.append(node.returns)
+        elif isinstance(node, ast.ExceptHandler) and isinstance(node.type, ast.Tuple):
+            # `except (A, B)` names types; the exception rule governs it.
+            annotations.append(node.type)
 
     ids: set[int] = set()
     for annotation in annotations:
@@ -211,6 +214,10 @@ SUPPORTED_EXCEPTIONS = frozenset(
     {"Exception", "ValueError", "TypeError", "RuntimeError", "IndexError", "KeyError", "ZeroDivisionError"}
 )
 _SUPPORTED_EXCEPTIONS_HINT = f"Use one of: {', '.join(sorted(SUPPORTED_EXCEPTIONS))}."
+
+# Forms refused here unless the profile permits them (StaticProfile.permitted_forms).
+FORM_TRY_ELSE = "try_else"
+FORM_EXCEPT_TUPLE = "except_tuple"
 
 
 def _annotated_as(annotation: Optional[ast.expr], name: str) -> bool:
@@ -357,8 +364,9 @@ class ValidationContext:
 class StaticPythonSubsetValidator:
     """Validator for the Static Python Subset."""
 
-    def __init__(self) -> None:
+    def __init__(self, permitted_forms: frozenset[str] = frozenset()) -> None:
         self.log = log.config(self.__class__.__name__)
+        self.permitted_forms = permitted_forms
         self.feature_rules = self._initialize_feature_rules()
         for key, rule in self.feature_rules.items():
             rule.key = key
@@ -909,7 +917,8 @@ class StaticPythonSubsetValidator:
             status=FeatureStatus.PARTIALLY_SUPPORTED,
             description=(
                 "try/except on the built-in exception names, raised as `raise ValueError(...)`. "
-                "`else`, `finally` and `except ... as e` are refused: no backend translates them correctly"
+                "`else`, `finally`, `except ... as e` and `except (A, B)` are refused: no backend translates "
+                "them correctly. The `c` profile accepts `else` and `except (A, B)`"
             ),
             ast_nodes=[ast.Try, ast.Raise, ast.ExceptHandler],
             diagnose=self._diagnose_exception_handling,
@@ -917,6 +926,7 @@ class StaticPythonSubsetValidator:
                 "No exception chaining (raise ... from ...)",
                 "No else or finally clause",
                 "No except ... as name",
+                "No tuple of exception types",
                 "Only built-in exception names, raised with a call",
             ],
             c_mapping="try/catch in C++, try/with in OCaml",
@@ -1245,7 +1255,7 @@ class StaticPythonSubsetValidator:
             )
 
         if isinstance(node, ast.Try):
-            if node.orelse:
+            if node.orelse and FORM_TRY_ELSE not in self.permitted_forms:
                 return refuse("try/else is not supported", "Move the else body after the try statement.")
             if node.finalbody:
                 return refuse("try/finally is not supported", "Run the cleanup explicitly on each path.")
@@ -1279,9 +1289,18 @@ class StaticPythonSubsetValidator:
                 return refuse("except ... as name is not supported", "Remove the `as` binding.")
             if node.type is None:
                 return None
-            name = node.type.id if isinstance(node.type, ast.Name) else None
-            if name not in SUPPORTED_EXCEPTIONS:
-                return refuse(f"Unsupported exception type: {name or 'expression'}", _SUPPORTED_EXCEPTIONS_HINT)
+            types = [node.type]
+            if isinstance(node.type, ast.Tuple):
+                if FORM_EXCEPT_TUPLE not in self.permitted_forms:
+                    return refuse(
+                        "except with a tuple of exception types is not supported",
+                        "Write one handler per exception type.",
+                    )
+                types = node.type.elts
+            for exc_type in types:
+                name = exc_type.id if isinstance(exc_type, ast.Name) else None
+                if name not in SUPPORTED_EXCEPTIONS:
+                    return refuse(f"Unsupported exception type: {name or 'expression'}", _SUPPORTED_EXCEPTIONS_HINT)
 
         return None
 

@@ -185,6 +185,24 @@ const char* mgen_current_exception_message(void) {
     return mgen_current_message;
 }
 
+_Noreturn void mgen_overflow(const char* message) {
+    fflush(stdout);
+    fprintf(stderr, "OverflowError: %s\n", message);
+    exit(1);
+}
+
+_Noreturn void mgen_unsupported(const char* message) {
+    fflush(stdout);
+    fprintf(stderr, "multigen: %s\n", message);
+    exit(1);
+}
+
+mgen_caught_t mgen_catch_current(void) {
+    mgen_caught_t caught = {mgen_current_type, ""};
+    snprintf(caught.message, sizeof(caught.message), "%s", mgen_current_message);
+    return caught;
+}
+
 void mgen_rethrow(void) {
     if (mgen_current_type == MGEN_OK) {
         mgen_throw(MGEN_ERROR_RUNTIME, "No active exception to reraise");

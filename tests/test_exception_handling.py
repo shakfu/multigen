@@ -729,8 +729,29 @@ def handle_error() -> str:
 
         assert "MGEN_TRY" in c_code
         assert "MGEN_CATCH" in c_code
-        # Should capture exception message
-        assert "mgen_current_exception_message()" in c_code
+        # The handler's own copy: a nested handler would replace the runtime's current exception.
+        assert "mgen_caught_t __mgen_caught = mgen_catch_current();" in c_code
+        assert "const char* e = __mgen_caught.message;" in c_code
+
+    def test_bare_raise_rethrows_its_handlers_exception(self) -> None:
+        """A bare raise re-raises its own handler's exception, not one a nested handler caught."""
+        c_code = self.converter.convert_code("""
+def f() -> None:
+    try:
+        raise ValueError("a")
+    except ValueError:
+        try:
+            raise KeyError("b")
+        except KeyError:
+            pass
+        raise
+""")
+        assert "mgen_throw(__mgen_caught.type, __mgen_caught.message);" in c_code
+
+    def test_bare_raise_outside_handler_refused(self) -> None:
+        """CPython resolves it at run time; C would re-raise a stale exception."""
+        with pytest.raises(UnsupportedFeatureError, match="bare raise outside an except block"):
+            self.converter.convert_code("def f() -> None:\n    raise\n")
 
     def test_multiple_except_handlers(self) -> None:
         """Test try with multiple exception handlers."""

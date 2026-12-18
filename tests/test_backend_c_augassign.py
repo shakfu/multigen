@@ -24,7 +24,7 @@ def test_add_assignment() -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long x = 5;" in c_code
-        assert "x += 3;" in c_code
+        assert "x = multigen_add_int(x, 3);" in c_code
 
     def test_simple_sub_assignment(self):
         """Test -= operator."""
@@ -37,7 +37,7 @@ def test_sub_assignment() -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long y = 10;" in c_code
-        assert "y -= 4;" in c_code
+        assert "y = multigen_sub_int(y, 4);" in c_code
 
     def test_simple_mult_assignment(self):
         """Test *= operator."""
@@ -50,7 +50,7 @@ def test_mult_assignment() -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long z = 3;" in c_code
-        assert "z *= 7;" in c_code
+        assert "z = multigen_mul_int(z, 7);" in c_code
 
     def test_simple_div_assignment(self):
         """Test /= operator."""
@@ -63,7 +63,7 @@ def test_div_assignment() -> float:
         c_code = self.converter.convert_code(python_code)
 
         assert "double w = 20.0;" in c_code
-        assert "w /= 5.0;" in c_code
+        assert "w = multigen_truediv_float(w, 5.0);" in c_code
 
     def test_floor_div_assignment(self):
         """Test //= operator (maps to /= in C)."""
@@ -149,7 +149,7 @@ def test_left_shift() -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long value = 3;" in c_code
-        assert "value <<= 2;" in c_code
+        assert "value = multigen_lshift_int(value, 2);" in c_code
 
     def test_right_shift_assignment(self):
         """Test >>= operator."""
@@ -162,7 +162,7 @@ def test_right_shift() -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long value = 16;" in c_code
-        assert "value >>= 3;" in c_code
+        assert "value = multigen_rshift_int(value, 3);" in c_code
 
 
 class TestAugmentedAssignmentWithExpressions:
@@ -183,7 +183,7 @@ def test_with_variable(a: int, b: int) -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long total = 10;" in c_code
-        assert "total += (a + b);" in c_code
+        assert "total = multigen_add_int(total, multigen_add_int(a, b));" in c_code
 
     def test_augassign_with_function_call(self):
         """Test augmented assignment with function call."""
@@ -199,7 +199,7 @@ def test_with_function_call() -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long result = 5;" in c_code
-        assert "result += helper(3);" in c_code
+        assert "result = multigen_add_int(result, helper(3));" in c_code
 
     def test_augassign_with_complex_expression(self):
         """Test augmented assignment with complex mathematical expression."""
@@ -212,7 +212,10 @@ def test_complex_expression(x: int, y: int) -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long value = 1;" in c_code
-        assert "value *= (((x * 2) + y) - 3);" in c_code
+        assert (
+            "value = multigen_mul_int(value, multigen_sub_int(multigen_add_int(multigen_mul_int(x, 2), y), 3));"
+            in c_code
+        )
 
 
 class TestAugmentedAssignmentOOP:
@@ -243,10 +246,10 @@ class Counter:
 
         # Check augmented assignment in methods
         assert "void Counter_increment_by(Counter* self, long long amount)" in c_code
-        assert "self->count += amount;" in c_code
+        assert "self->count = multigen_add_int(self->count, amount);" in c_code
 
         assert "void Counter_multiply_by(Counter* self, long long factor)" in c_code
-        assert "self->count *= factor;" in c_code
+        assert "self->count = multigen_mul_int(self->count, factor);" in c_code
 
     def test_augassign_object_attribute(self):
         """Test augmented assignment on object attributes."""
@@ -266,8 +269,8 @@ def adjust_point() -> Point:
 
         # Check object creation and attribute augmented assignment
         assert "Point p = Point_new(5, 3);" in c_code
-        assert "p.x += 2;" in c_code
-        assert "p.y *= 3;" in c_code
+        assert "p.x = multigen_add_int(p.x, 2);" in c_code
+        assert "p.y = multigen_mul_int(p.y, 3);" in c_code
 
 
 class TestAugmentedAssignmentErrorHandling:
@@ -292,10 +295,30 @@ def test_undeclared() -> int:
         python_code = """
 def test_unsupported() -> int:
     x: int = 5
-    x **= 2  # Power assignment not supported
+    x @= 2
     return x
 """
         with pytest.raises(UnsupportedFeatureError, match="Unsupported augmented assignment operator"):
+            self.converter.convert_code(python_code)
+
+    def test_power_assignment_uses_checked_pow(self):
+        python_code = """
+def f() -> int:
+    x: int = 5
+    x **= 2
+    return x
+"""
+        assert "x = multigen_pow_int(x, 2);" in self.converter.convert_code(python_code)
+
+    def test_float_into_int_is_refused(self):
+        """Python rebinds x to a float; the C long long would truncate it."""
+        python_code = """
+def f() -> int:
+    x: int = 5
+    x += 1.5
+    return x
+"""
+        with pytest.raises(UnsupportedFeatureError, match="makes the int 'x' a float"):
             self.converter.convert_code(python_code)
 
     def test_complex_target_error(self):
@@ -330,7 +353,7 @@ def sum_to_n(n: int) -> int:
 
         assert "long long total = 0;" in c_code
         assert "for (long long i = 0; i < n; i += 1)" in c_code
-        assert "total += i;" in c_code
+        assert "total = multigen_add_int(total, i);" in c_code
 
     def test_augassign_with_conditionals(self):
         """Test augmented assignment with conditional statements."""
@@ -345,9 +368,9 @@ def conditional_increment(x: int, should_double: bool) -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "if (should_double)" in c_code
-        assert "x *= 2;" in c_code
+        assert "x = multigen_mul_int(x, 2);" in c_code
         assert "} else {" in c_code
-        assert "x += 1;" in c_code
+        assert "x = multigen_add_int(x, 1);" in c_code
 
     def test_multiple_augassign_operations(self):
         """Test multiple augmented assignment operations in sequence."""
@@ -357,32 +380,26 @@ def multiple_operations() -> int:
     value += 5   # value = 15
     value *= 2   # value = 30
     value -= 8   # value = 22
-    value /= 2   # value = 11
+    value //= 2  # value = 11
     value %= 7   # value = 4
     return value
 """
         c_code = self.converter.convert_code(python_code)
 
         assert "long long value = 10;" in c_code
-        assert "value += 5;" in c_code
-        assert "value *= 2;" in c_code
-        assert "value -= 8;" in c_code
-        assert "value /= 2;" in c_code
+        assert "value = multigen_add_int(value, 5);" in c_code
+        assert "value = multigen_mul_int(value, 2);" in c_code
+        assert "value = multigen_sub_int(value, 8);" in c_code
+        assert "value = multigen_floordiv_int(value, 2);" in c_code
         assert "value = multigen_mod_int(value, 7);" in c_code
 
 
 @pytest.mark.parametrize(
     "op_python,op_c",
     [
-        ("+=", "+="),
-        ("-=", "-="),
-        ("*=", "*="),
-        ("/=", "/="),
         ("|=", "|="),
         ("^=", "^="),
         ("&=", "&="),
-        ("<<=", "<<="),
-        (">>=", ">>="),
     ],
 )
 def test_augassign_operators_parametrized(op_python, op_c):
@@ -402,10 +419,18 @@ def test_operator() -> int:
 
 @pytest.mark.parametrize(
     "op_python,helper",
-    [("//=", "multigen_floordiv_int"), ("%=", "multigen_mod_int")],
+    [
+        ("//=", "multigen_floordiv_int"),
+        ("%=", "multigen_mod_int"),
+        ("+=", "multigen_add_int"),
+        ("-=", "multigen_sub_int"),
+        ("*=", "multigen_mul_int"),
+        ("<<=", "multigen_lshift_int"),
+        (">>=", "multigen_rshift_int"),
+    ],
 )
-def test_augassign_int_floor_operators(op_python, helper):
-    """Int //= and %= floor like Python, so they call runtime helpers instead of /= and %=."""
+def test_augassign_int_helper_operators(op_python, helper):
+    """Int //= and %= floor like Python; + - * << >> stop the program on a result beyond 64 bits."""
     converter = MultiGenPythonToCConverter()
 
     python_code = f"""
@@ -417,6 +442,18 @@ def test_operator() -> int:
 
     c_code = converter.convert_code(python_code)
     assert f"x = {helper}(x, 3);" in c_code
+
+
+def test_augassign_true_division_of_int_refused():
+    """x /= 3 makes an int x a float in Python; C's /= on a long long truncates."""
+    python_code = """
+def test_operator() -> int:
+    x: int = 10
+    x /= 3
+    return x
+"""
+    with pytest.raises(UnsupportedFeatureError, match="makes the int 'x' a float"):
+        MultiGenPythonToCConverter().convert_code(python_code)
 
 
 @pytest.mark.integration
@@ -457,8 +494,8 @@ def test_calculator() -> int:
     assert c_code is not None
     assert len(c_code) > 200  # Should be substantial
     assert "typedef struct Calculator" in c_code
-    assert "self->value += a;" in c_code
-    assert "self->value *= 2;" in c_code
-    assert "temp -= b;" in c_code
+    assert "self->value = multigen_add_int(self->value, a);" in c_code
+    assert "self->value = multigen_mul_int(self->value, 2);" in c_code
+    assert "temp = multigen_sub_int(temp, b);" in c_code
     assert "temp |= 1;" in c_code  # 0x01 becomes 1
     assert "#include" in c_code  # Should have includes

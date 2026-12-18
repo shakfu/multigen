@@ -99,8 +99,8 @@ Optimization: -O0 (none), -O1 (basic), -O2 (moderate, default), -O3 (aggressive)
         convert_parser.add_argument(
             "--profile",
             choices=profile_names(),
-            default=DEFAULT_PROFILE.name,
-            help=f"Validation profile applied in phase 1 (default: {DEFAULT_PROFILE.name})",
+            default=None,
+            help=f"Validation profile applied in phase 1 (default: the target's own for c, else {DEFAULT_PROFILE.name})",
         )
         convert_parser.add_argument(
             "--dry-run", action="store_true", help="Show what would be generated without actually writing files"
@@ -138,8 +138,8 @@ Optimization: -O0 (none), -O1 (basic), -O2 (moderate, default), -O3 (aggressive)
         build_parser.add_argument(
             "--profile",
             choices=profile_names(),
-            default=DEFAULT_PROFILE.name,
-            help=f"Validation profile applied in phase 1 (default: {DEFAULT_PROFILE.name})",
+            default=None,
+            help=f"Validation profile applied in phase 1 (default: the target's own for c, else {DEFAULT_PROFILE.name})",
         )
         build_parser.add_argument(
             "--dry-run", action="store_true", help="Show what would be built without actually compiling"
@@ -401,7 +401,7 @@ Optimization: -O0 (none), -O1 (basic), -O2 (moderate, default), -O3 (aggressive)
             build_mode=BuildMode.NONE,
             target_language=target,
             backend_preferences=preferences,
-            validation_profile=getattr(args, "profile", None) or DEFAULT_PROFILE.name,
+            validation_profile=getattr(args, "profile", None),
         )
 
         # Progress tracking
@@ -554,7 +554,7 @@ Optimization: -O0 (none), -O1 (basic), -O2 (moderate, default), -O3 (aggressive)
             target_language=target,
             compiler=getattr(args, "compiler", None),  # Use backend default if not specified
             backend_preferences=preferences,
-            validation_profile=getattr(args, "profile", None) or DEFAULT_PROFILE.name,
+            validation_profile=getattr(args, "profile", None),
         )
 
         # Progress tracking
@@ -935,6 +935,14 @@ Optimization: -O0 (none), -O1 (basic), -O2 (moderate, default), -O3 (aggressive)
                 continue
 
             result = validator.validate_file(str(input_path))
+            if result.is_valid and profile.name == "c":
+                # The C converter decides what C translates; report what generation would refuse.
+                from ..backends.c.check import conversion_refusal
+
+                refusal = conversion_refusal(input_path.read_text())
+                if refusal:
+                    result.diagnostics.append(refusal)
+                    result.is_valid = False
             if not result.is_valid:
                 all_valid = False
 

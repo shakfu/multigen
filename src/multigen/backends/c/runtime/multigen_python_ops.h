@@ -14,6 +14,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include "multigen_error_handling.h"
 
@@ -52,16 +53,28 @@ long long multigen_abs_int(long long value);
 double multigen_abs_float(double value);
 
 /**
- * Python round(x) of a float: half to even. Raises ValueError on NaN, infinity
- * or a result outside long long.
+ * Python round(x) of a float: half to even. Raises ValueError on NaN; infinity
+ * or a result outside long long stops the program (mgen_overflow).
  */
 long long multigen_round(double x);
+
+/**
+ * Python int(x) of a float: truncates toward zero. Raises ValueError on NaN;
+ * infinity or a result outside long long stops the program (mgen_overflow).
+ */
+long long multigen_float_to_int(double x);
 
 /**
  * Python ord(s): the code point of a one-character UTF-8 string.
  * Raises TypeError when s is not exactly one character, ValueError on invalid UTF-8.
  */
 long long multigen_ord_str(const char* s);
+// Python slice bounds over a sequence of `length`: the element count, with the first index in *first.
+// An omitted bound passes has_* false. A zero step raises ValueError.
+long long multigen_slice_adjust(long long length, bool has_start, long long start, bool has_stop, long long stop,
+                                long long step, long long* first);
+// chr(): a new UTF-8 string; ValueError outside range(0x110000).
+char* multigen_chr(long long code);
 
 /**
  * qsort comparators for sorted() on list[int] and list[float].
@@ -69,16 +82,98 @@ long long multigen_ord_str(const char* s);
 int multigen_qsort_cmp_int(const void* a, const void* b);
 int multigen_qsort_cmp_double(const void* a, const void* b);
 
+/*
+ * Python int arithmetic on 64-bit ints. A result outside long long stops the
+ * program through mgen_overflow; see docs/dev/semantic-contracts.md.
+ */
+static inline long long multigen_add_int(long long a, long long b) {
+    long long r;
+    if (__builtin_expect(__builtin_add_overflow(a, b, &r), 0)) {
+        mgen_overflow("int result of + needs more than 64 bits");
+    }
+    return r;
+}
+
+static inline long long multigen_sub_int(long long a, long long b) {
+    long long r;
+    if (__builtin_expect(__builtin_sub_overflow(a, b, &r), 0)) {
+        mgen_overflow("int result of - needs more than 64 bits");
+    }
+    return r;
+}
+
+static inline long long multigen_mul_int(long long a, long long b) {
+    long long r;
+    if (__builtin_expect(__builtin_mul_overflow(a, b, &r), 0)) {
+        mgen_overflow("int result of * needs more than 64 bits");
+    }
+    return r;
+}
+
+static inline long long multigen_neg_int(long long a) {
+    if (a == LLONG_MIN) {
+        mgen_overflow("int result of unary - needs more than 64 bits");
+    }
+    return -a;
+}
+
+/* Python <<: ValueError on a negative count. */
+static inline long long multigen_lshift_int(long long a, long long n) {
+    if (n < 0) {
+        mgen_throw(MGEN_VALUE_ERROR, "negative shift count");
+    }
+    if (a == 0) {
+        return 0;
+    }
+    if (n >= 64 || a > (LLONG_MAX >> n) || a < -((LLONG_MAX >> n) + 1)) {
+        mgen_overflow("int result of << needs more than 64 bits");
+    }
+    return (long long)((unsigned long long)a << n);
+}
+
+/* Python >>: floors, so a negative a stays negative; a count of 64 or more is defined. */
+static inline long long multigen_rshift_int(long long a, long long n) {
+    if (n < 0) {
+        mgen_throw(MGEN_VALUE_ERROR, "negative shift count");
+    }
+    if (n >= 64) {
+        return a < 0 ? -1 : 0;
+    }
+    return a < 0 ? ~(~a >> n) : a >> n;
+}
+
+/* Python /: ZeroDivisionError on a zero divisor, where C gives an infinity or NaN. */
+static inline double multigen_truediv_int(long long a, long long b) {
+    if (b == 0) {
+        mgen_throw(MGEN_ZERO_DIVISION_ERROR, "division by zero");
+    }
+    return (double)a / (double)b;
+}
+
+static inline double multigen_truediv_float(double a, double b) {
+    if (b == 0.0) {
+        mgen_throw(MGEN_ZERO_DIVISION_ERROR, "float division by zero");
+    }
+    return a / b;
+}
+
+/**
+ * Python ** on floats: ZeroDivisionError for 0.0 to a negative power; a finite
+ * result too large stops the program as Python's OverflowError would; a complex
+ * result (negative base, non-integer exponent) stops it as unsupported.
+ */
+double multigen_pow_float(double base, double exp);
+
 /**
  * Python // and % on ints: round toward negative infinity, not zero.
- * Raise ZeroDivisionError on b == 0 and RuntimeError when LLONG_MIN // -1 overflows.
+ * Raise ZeroDivisionError on b == 0; LLONG_MIN // -1 overflows.
  */
 static inline long long multigen_floordiv_int(long long a, long long b) {
     if (b == 0) {
         mgen_throw(MGEN_ZERO_DIVISION_ERROR, "integer division or modulo by zero");
     }
     if (a == LLONG_MIN && b == -1) {
-        mgen_throw(MGEN_ERROR_RUNTIME, "integer overflow in floor division");
+        mgen_overflow("int result of // needs more than 64 bits");
     }
     long long q = a / b;
     if ((a % b != 0) && ((a < 0) != (b < 0))) {
@@ -88,21 +183,21 @@ static inline long long multigen_floordiv_int(long long a, long long b) {
 }
 
 /**
- * Python ** on ints. A negative exponent yields a float in Python, which an int
- * result cannot hold, so it raises ValueError; overflow raises RuntimeError.
+ * Python ** on ints. A negative exponent yields a float in Python, which this int
+ * expression cannot hold, so the program stops.
  */
 static inline long long multigen_pow_int(long long base, long long exp) {
     if (exp < 0) {
-        mgen_throw(MGEN_VALUE_ERROR, "negative exponent on an int");
+        mgen_unsupported("int ** negative int gives a float, which this int expression cannot hold");
     }
     long long result = 1;
     while (exp > 0) {
         if ((exp & 1) && __builtin_mul_overflow(result, base, &result)) {
-            mgen_throw(MGEN_ERROR_RUNTIME, "integer overflow in **");
+            mgen_overflow("int result of ** needs more than 64 bits");
         }
         exp >>= 1;
         if (exp > 0 && __builtin_mul_overflow(base, base, &base)) {
-            mgen_throw(MGEN_ERROR_RUNTIME, "integer overflow in **");
+            mgen_overflow("int result of ** needs more than 64 bits");
         }
     }
     return result;
@@ -251,10 +346,9 @@ char multigen_lower_char(char c);
 char multigen_upper_char(char c);
 
 /**
- * Python ord() and chr() functions
+ * Python ord() of one byte
  */
 int multigen_ord(char c);
-char multigen_chr(int code);
 
 /**
  * Python-style comparison functions

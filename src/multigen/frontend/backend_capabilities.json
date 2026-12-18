@@ -27,7 +27,7 @@
         "run": "matches"
       },
       "enums": {
-        "emit": "drops",
+        "emit": "refuses",
         "run": "skipped"
       },
       "exceptions": {

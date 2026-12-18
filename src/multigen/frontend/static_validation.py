@@ -127,7 +127,7 @@ class StaticValidator:
         self.warnings_are_errors = (
             warnings_are_errors if warnings_are_errors is not None else self.profile.warnings_are_errors
         )
-        self.subset_validator = StaticPythonSubsetValidator()
+        self.subset_validator = StaticPythonSubsetValidator(self.profile.permitted_forms)
 
     def validate_file(self, file_path: str) -> StaticValidationReport:
         """Validate a Python file."""
@@ -219,7 +219,7 @@ class StaticValidator:
         return diagnostics
 
     def _analyzer_diagnostics(self, source_code: str) -> list[Diagnostic]:
-        """Findings from the AST analyzer, which reports without positions."""
+        """Findings from the AST analyzer; only its errors carry lines."""
         # A fresh analyzer per call: it accumulates state across analyses.
         result = ASTAnalyzer().analyze(source_code)
         diagnostics = [
@@ -227,8 +227,9 @@ class StaticValidator:
                 rule_id=RuleId.ANALYSIS_ERROR,
                 severity=DiagnosticSeverity.ERROR,
                 message=message,
+                span=SourceSpan(line=line) if line else None,
             )
-            for message in result.errors
+            for message, line in zip(result.errors, result.error_lines)
         ]
         diagnostics.extend(
             Diagnostic(

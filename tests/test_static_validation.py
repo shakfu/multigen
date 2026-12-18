@@ -210,6 +210,7 @@ def test_slash_equals_on_unknown_target_is_rejected():
         ("try:\n    pass\nfinally:\n    pass\n", False),
         ("try:\n    pass\nexcept ValueError as e:\n    pass\n", False),
         ("try:\n    pass\nexcept OSError:\n    pass\n", False),
+        ("try:\n    pass\nexcept (ValueError, KeyError):\n    pass\n", False),
         ('raise OSError("x")\n', False),
         ("raise ValueError\n", False),
     ],
@@ -218,3 +219,21 @@ def test_exception_forms(body, valid):
     """Each refused form miscompiled or failed to build on every backend measured."""
     code = "def f() -> None:\n" + "".join(f"    {line}\n" for line in body.splitlines())
     assert StaticValidator().validate_code(code).is_valid is valid
+
+
+@pytest.mark.parametrize(
+    "body,valid",
+    [
+        ("try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\n", True),
+        ("try:\n    pass\nexcept (ValueError, KeyError):\n    pass\n", True),
+        ("try:\n    pass\nexcept (ValueError, OSError):\n    pass\n", False),
+        ("try:\n    pass\nexcept (ValueError, KeyError) as e:\n    pass\n", False),
+        ("try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\nfinally:\n    pass\n", False),
+    ],
+)
+def test_c_profile_permits_its_exception_forms(body, valid):
+    """The c profile accepts try/else and tuple handlers; the other refusals stand."""
+    from multigen.frontend.static_profile import get_profile
+
+    code = "def f() -> None:\n" + "".join(f"    {line}\n" for line in body.splitlines())
+    assert StaticValidator(get_profile("c")).validate_code(code).is_valid is valid

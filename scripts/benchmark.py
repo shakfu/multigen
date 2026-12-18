@@ -209,11 +209,11 @@ class BenchmarkRunner:
 
         # Common binary names and locations
         candidates = [
-            backend_dir / benchmark_name,           # Unix executable
+            backend_dir / benchmark_name,  # Unix executable
             backend_dir / f"{benchmark_name}.exe",  # Windows executable
             backend_dir / "target" / "debug" / "multigenproject",  # Rust debug
             backend_dir / "target" / "debug" / benchmark_name,  # Rust with name
-            backend_dir / "a.out",                   # Default C/C++ output
+            backend_dir / "a.out",  # Default C/C++ output
             backend_dir / benchmark_name.replace("_", "-"),  # Kebab case
         ]
 
@@ -230,9 +230,7 @@ class BenchmarkRunner:
 
         return None
 
-    def compile_benchmark(
-        self, source_file: Path, backend: str, benchmark_name: str
-    ) -> tuple[bool, float, str, Any]:
+    def compile_benchmark(self, source_file: Path, backend: str, benchmark_name: str) -> tuple[bool, float, str, Any]:
         """Compile a benchmark and measure compilation time.
 
         Returns:
@@ -248,10 +246,7 @@ class BenchmarkRunner:
             self.copy_runtime_libraries(output_dir, backend)
 
             # Step 1: Generate code only (no build)
-            config = PipelineConfig(
-                target_language=backend,
-                build_mode=BuildMode.NONE
-            )
+            config = PipelineConfig(target_language=backend, build_mode=BuildMode.NONE)
 
             pipeline = MultiGenPipeline(config=config, target_language=backend)
             result = pipeline.convert(source_file, output_path=output_dir)
@@ -282,7 +277,9 @@ class BenchmarkRunner:
             compilation_time = time.time() - start_time
             return False, compilation_time, str(e), None
 
-    def _manual_compile(self, backend: str, source_file: Path, output_dir: Path, executable_name: str) -> tuple[bool, str]:
+    def _manual_compile(
+        self, backend: str, source_file: Path, output_dir: Path, executable_name: str
+    ) -> tuple[bool, str]:
         """Manually compile generated code.
 
         Returns:
@@ -299,21 +296,27 @@ class BenchmarkRunner:
 
                 # Find non-container runtime .c files (containers are header-only now)
                 runtime_c_files = [
-                    f for f in runtime_path.glob("*.c")
-                    if not f.name.startswith("multigen_vec_") and
-                       not f.name.startswith("multigen_set_") and
-                       not f.name.startswith("multigen_map_")
+                    f
+                    for f in runtime_path.glob("*.c")
+                    if not f.name.startswith("multigen_vec_")
+                    and not f.name.startswith("multigen_set_")
+                    and not f.name.startswith("multigen_map_")
                 ]
 
                 cmd = [
-                    "gcc", "-Wall", "-Wextra", "-std=gnu11", "-O2",
+                    "gcc",
+                    "-Wall",
+                    "-Wextra",
+                    "-std=gnu11",
+                    "-O2",
                     f"-I{output_dir.absolute()}",
                     f"-I{runtime_path.absolute()}",
                     f"-I{c_backend_path.absolute()}",
                     f"-I{stc_include_path.absolute()}",
                     str(source_file.absolute()),
                     *[str(f.absolute()) for f in runtime_c_files],
-                    "-o", str((output_dir / executable_name).absolute())
+                    "-o",
+                    str((output_dir / executable_name).absolute()),
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode != 0:
@@ -323,10 +326,15 @@ class BenchmarkRunner:
             elif backend == "cpp":
                 # Compile C++ code - header-only runtime
                 cmd = [
-                    "g++", "-Wall", "-Wextra", "-std=c++17", "-O2",
+                    "g++",
+                    "-Wall",
+                    "-Wextra",
+                    "-std=c++17",
+                    "-O2",
                     f"-I{output_dir.absolute()}",
                     str(source_file.absolute()),
-                    "-o", str((output_dir / executable_name).absolute())
+                    "-o",
+                    str((output_dir / executable_name).absolute()),
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode != 0:
@@ -335,12 +343,7 @@ class BenchmarkRunner:
 
             elif backend == "rust":
                 # Compile Rust code - rustc with runtime module
-                cmd = [
-                    "rustc",
-                    "-O",
-                    str(source_file.absolute()),
-                    "-o", str((output_dir / executable_name).absolute())
-                ]
+                cmd = ["rustc", "-O", str(source_file.absolute()), "-o", str((output_dir / executable_name).absolute())]
                 result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir)
                 if result.returncode != 0:
                     return False, result.stderr[:200]
@@ -348,11 +351,7 @@ class BenchmarkRunner:
 
             elif backend == "go":
                 # Compile Go code - go build with module support
-                cmd = [
-                    "go", "build",
-                    "-o", str((output_dir / executable_name).absolute()),
-                    str(source_file.absolute())
-                ]
+                cmd = ["go", "build", "-o", str((output_dir / executable_name).absolute()), str(source_file.absolute())]
                 result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir)
                 if result.returncode != 0:
                     return False, result.stderr[:200]
@@ -363,11 +362,14 @@ class BenchmarkRunner:
                 runtime_files = list(output_dir.glob("*.hs"))
                 runtime_files = [f for f in runtime_files if f != source_file]
                 cmd = [
-                    "ghc", "-O2",
-                    "-package", "containers",
+                    "ghc",
+                    "-O2",
+                    "-package",
+                    "containers",
                     str(source_file.absolute()),
                     *[str(f.absolute()) for f in runtime_files],
-                    "-o", str((output_dir / executable_name).absolute())
+                    "-o",
+                    str((output_dir / executable_name).absolute()),
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir)
                 if result.returncode != 0:
@@ -378,11 +380,14 @@ class BenchmarkRunner:
                 # Compile OCaml code - ocamlopt with runtime module via opam
                 runtime_files = list(output_dir.glob("multigen_*.ml"))
                 cmd = [
-                    "opam", "exec", "--",
+                    "opam",
+                    "exec",
+                    "--",
                     "ocamlopt",
                     *[str(f.absolute()) for f in runtime_files],
                     str(source_file.absolute()),
-                    "-o", str((output_dir / executable_name).absolute())
+                    "-o",
+                    str((output_dir / executable_name).absolute()),
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir)
                 if result.returncode != 0:
@@ -406,10 +411,7 @@ class BenchmarkRunner:
                 ]
 
                 # Find llc (try Homebrew path first, then system)
-                llc_paths = [
-                    "/opt/homebrew/opt/llvm/bin/llc",
-                    "llc"
-                ]
+                llc_paths = ["/opt/homebrew/opt/llvm/bin/llc", "llc"]
                 llc_cmd = next((p for p in llc_paths if shutil.which(p) or Path(p).exists()), None)
                 if not llc_cmd:
                     return False, "llc not found"
@@ -438,7 +440,8 @@ class BenchmarkRunner:
                     "clang",
                     str(obj_file.absolute()),
                     *[str(obj.absolute()) for obj in runtime_objs],
-                    "-o", str((output_dir / executable_name).absolute())
+                    "-o",
+                    str((output_dir / executable_name).absolute()),
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode != 0:
@@ -448,9 +451,12 @@ class BenchmarkRunner:
             elif backend == "typescript":
                 # Compile TypeScript code - deno compile to standalone binary
                 cmd = [
-                    "deno", "compile", "--no-check",
-                    "-o", str((output_dir / executable_name).absolute()),
-                    str(source_file.absolute())
+                    "deno",
+                    "compile",
+                    "--no-check",
+                    "-o",
+                    str((output_dir / executable_name).absolute()),
+                    str(source_file.absolute()),
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir)
                 if result.returncode != 0:
@@ -463,9 +469,7 @@ class BenchmarkRunner:
         except Exception as e:
             return False, str(e)
 
-    def run_benchmark(
-        self, backend: str, benchmark_name: str
-    ) -> tuple[bool, float, str, str]:
+    def run_benchmark(self, backend: str, benchmark_name: str) -> tuple[bool, float, str, str]:
         """Run a compiled benchmark and measure execution time."""
         binary = self.find_binary(backend, benchmark_name)
         if not binary:
@@ -516,9 +520,7 @@ class BenchmarkRunner:
         source_file = actual_file
 
         # Compile and get result
-        success, comp_time, error, result = self.compile_benchmark(
-            source_file, backend, benchmark_name
-        )
+        success, comp_time, error, result = self.compile_benchmark(source_file, backend, benchmark_name)
         metrics.compilation_time = comp_time
 
         if not success:
@@ -570,9 +572,7 @@ class BenchmarkRunner:
                     print(f"OUTPUT MISMATCH (got {metrics.output!r}, want {expected_output!r})")
                 else:
                     metrics.success = True
-                    print(
-                        f"OK ({comp_time:.2f}s compile, {exec_time:.3f}s run, {metrics.binary_size // 1024}KB)"
-                    )
+                    print(f"OK ({comp_time:.2f}s compile, {exec_time:.3f}s run, {metrics.binary_size // 1024}KB)")
             except subprocess.TimeoutExpired:
                 metrics.error = "Timeout (30s)"
                 print(f"TIMEOUT ({comp_time:.2f}s compile)")
@@ -619,25 +619,13 @@ class BenchmarkRunner:
                 "successful": len(successful),
                 "failed": len(backend_results) - len(successful),
                 "avg_compilation_time": (
-                    sum(m.compilation_time for m in successful) / len(successful)
-                    if successful
-                    else 0
+                    sum(m.compilation_time for m in successful) / len(successful) if successful else 0
                 ),
                 "avg_execution_time": (
-                    sum(m.execution_time for m in successful) / len(successful)
-                    if successful
-                    else 0
+                    sum(m.execution_time for m in successful) / len(successful) if successful else 0
                 ),
-                "avg_binary_size": (
-                    sum(m.binary_size for m in successful) / len(successful)
-                    if successful
-                    else 0
-                ),
-                "avg_lines_of_code": (
-                    sum(m.lines_of_code for m in successful) / len(successful)
-                    if successful
-                    else 0
-                ),
+                "avg_binary_size": (sum(m.binary_size for m in successful) / len(successful) if successful else 0),
+                "avg_lines_of_code": (sum(m.lines_of_code for m in successful) / len(successful) if successful else 0),
             }
 
         return summary
@@ -760,10 +748,7 @@ def main():
     # Exclude backend-specific override files (e.g., quicksort_haskell.py)
     # These are used as replacements, not standalone benchmarks
     backend_suffixes = ["_haskell", "_rust", "_go", "_ocaml", "_cpp", "_c", "_llvm"]
-    benchmark_files = [
-        f for f in benchmark_files
-        if not any(f.stem.endswith(suffix) for suffix in backend_suffixes)
-    ]
+    benchmark_files = [f for f in benchmark_files if not any(f.stem.endswith(suffix) for suffix in backend_suffixes)]
 
     if not benchmark_files:
         print(f"Error: No benchmark files found in {benchmark_dir}")

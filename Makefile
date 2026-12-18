@@ -3,8 +3,8 @@ BENCHMARK_RESULTS_DIR := build/benchmark_results
 # Makefile for MultiGen development
 
 .PHONY: help install test test-unit test-integration test-translation \
-		test-py2c test-benchmark test-build test-memory-llvm clean lint lint-fix format format-check typecheck \
-		build docs docs-clean docs-serve docs-deploy docs-syntax capabilities benchmark benchmark-algorithms \
+		test-py2c test-benchmark test-build test-memory-llvm test-c-sanitize clean lint lint-fix format format-check typecheck \
+		build docs docs-clean docs-serve docs-deploy docs-syntax capabilities unicode-tables benchmark benchmark-algorithms \
 		benchmark-data-structures benchmark-report benchmark-clean qa snap \
 		check check-dist publish-test publish
 
@@ -26,6 +26,7 @@ help:
 	@echo "  test-py2c     Run Python-to-C conversion tests"
 	@echo "  test-benchmark    Run performance benchmarks"
 	@echo "  test-memory-llvm  Run LLVM memory leak tests (AddressSanitizer)"
+	@echo "  test-c-sanitize   Run the C differential probes under ASan and UBSan"
 	@echo "  test-coverage Run tests with coverage report"
 	@echo "  test-legacy   Display info about legacy unittest conversion"
 	@echo ""
@@ -56,6 +57,7 @@ help:
 	@echo "  docs          Build MkDocs documentation"
 	@echo "  docs-syntax   Regenerate docs/supported_syntax.md from the feature registry"
 	@echo "  capabilities  Re-measure what each backend supports"
+	@echo "  unicode-tables Regenerate the C runtime's case tables from this CPython"
 	@echo "  check         Regenerate both and fail if either was stale (as CI does)"
 	@echo "  docs-clean    Clean documentation build"
 	@echo "  docs-serve    Serve documentation locally"
@@ -73,6 +75,9 @@ test: test-pytest
 
 test-pytest:
 	@uv run pytest tests/ -v --ignore=tests/test_demos.py --ignore=tests/translation
+
+test-c-sanitize:
+	@MULTIGEN_SANITIZE=1 uv run pytest tests/test_c_differential_probes.py -k sanitizer_clean -v
 
 test-unit:
 	@uv run pytest -m "unit" tests/ -v
@@ -168,6 +173,10 @@ docs-syntax:
 
 capabilities:
 	@uv run python scripts/generate_capability_matrix.py
+
+# Not part of check: the tables follow this CPython's Unicode version, which CI may not share.
+unicode-tables:
+	@uv run python scripts/generate_c_unicode_case.py
 
 # Mirrors the "Generated artifacts are current" CI job, scoped to the generated files.
 check: docs-syntax capabilities

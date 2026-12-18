@@ -1,0 +1,115 @@
+/*
+ * Insertion-ordered map template, for dicts with scalar keys and values.
+ *
+ * Python dicts iterate in insertion order; an STC hmap iterates in hash order.
+ * Entries live in an array in insertion order; an STC hmap, declared by the
+ * includer as MGEN_ODICT_T##_index, maps each key to its entry's position.
+ * Member names follow STC, so generated code reads entries as ref->first/second.
+ *
+ * Usage, once per map type, after declaring the index map:
+ *   #define MGEN_ODICT_T map_int_int
+ *   #define MGEN_ODICT_K int
+ *   #define MGEN_ODICT_V int
+ *   #include "multigen_odict.h"
+ *
+ * No include guard: each inclusion declares one map type.
+ */
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "multigen_error_handling.h"
+
+#ifndef MGEN_ODICT_JOIN
+#define MGEN_ODICT_JOIN_(a, b) a##b
+#define MGEN_ODICT_JOIN(a, b) MGEN_ODICT_JOIN_(a, b)
+#endif
+
+#define MGEN_ODICT_M(name) MGEN_ODICT_JOIN(MGEN_ODICT_T, name)
+#define MGEN_ODICT_INDEX MGEN_ODICT_M(_index)
+
+typedef struct {
+    MGEN_ODICT_K first;
+    MGEN_ODICT_V second;
+} MGEN_ODICT_M(_value);
+
+typedef struct {
+    MGEN_ODICT_M(_value)* data;
+    intptr_t size;
+    intptr_t capacity;
+    MGEN_ODICT_INDEX index;
+} MGEN_ODICT_T;
+
+/* Keeps the map and its size: Python raises if a loop body adds a key. */
+typedef struct {
+    MGEN_ODICT_M(_value)* ref;
+    MGEN_ODICT_M(_value)* end;
+    const MGEN_ODICT_T* map;
+    intptr_t size;
+} MGEN_ODICT_M(_iter);
+
+static inline intptr_t MGEN_ODICT_M(_size)(const MGEN_ODICT_T* self) {
+    return self->size;
+}
+
+static inline const MGEN_ODICT_M(_value)* MGEN_ODICT_M(_get)(const MGEN_ODICT_T* self, MGEN_ODICT_K key) {
+    const MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _value)* slot = MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _get)(&self->index, key);
+    return slot ? &self->data[slot->second] : NULL;
+}
+
+static inline int MGEN_ODICT_M(_contains)(const MGEN_ODICT_T* self, MGEN_ODICT_K key) {
+    return MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _contains)(&self->index, key);
+}
+
+/* d[key] = value: a new key goes last; an existing key keeps its position. */
+static inline MGEN_ODICT_M(_value)* MGEN_ODICT_M(_insert_or_assign)(MGEN_ODICT_T* self, MGEN_ODICT_K key,
+                                                                   MGEN_ODICT_V value) {
+    MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _result) slot =
+        MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _insert)(&self->index, key, (intptr_t)self->size);
+    if (!slot.ref) {
+        abort();
+    }
+    if (!slot.inserted) {
+        self->data[slot.ref->second].second = value;
+        return &self->data[slot.ref->second];
+    }
+    if (self->size == self->capacity) {
+        intptr_t capacity = self->capacity ? self->capacity * 2 : 8;
+        MGEN_ODICT_M(_value)* data = (MGEN_ODICT_M(_value)*)realloc(self->data, (size_t)capacity * sizeof *data);
+        if (!data) {
+            abort();
+        }
+        self->data = data;
+        self->capacity = capacity;
+    }
+    self->data[self->size].first = key;
+    self->data[self->size].second = value;
+    return &self->data[self->size++];
+}
+
+static inline MGEN_ODICT_M(_iter) MGEN_ODICT_M(_begin)(const MGEN_ODICT_T* self) {
+    MGEN_ODICT_M(_iter) it = {self->size ? self->data : NULL, self->data + self->size, self, self->size};
+    return it;
+}
+
+static inline void MGEN_ODICT_M(_next)(MGEN_ODICT_M(_iter)* it) {
+    if (it->map->size != it->size) {
+        MGEN_RAISE(MGEN_ERROR_RUNTIME, "dictionary changed size during iteration");
+    }
+    if (++it->ref == it->end) {
+        it->ref = NULL;
+    }
+}
+
+static inline void MGEN_ODICT_M(_drop)(MGEN_ODICT_T* self) {
+    MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _drop)(&self->index);
+    free(self->data);
+    memset(self, 0, sizeof *self);
+}
+
+#undef MGEN_ODICT_M
+#undef MGEN_ODICT_INDEX
+#undef MGEN_ODICT_T
+#undef MGEN_ODICT_K
+#undef MGEN_ODICT_V

@@ -218,43 +218,9 @@ class ContainerCodeGenerator:
         Returns:
             Complete C code for string→int map implementation
         """
-        # Load single-header template (contains both interface and implementation)
-        header = self._load_template("multigen_str_int_map.h")
-
-        # Strip includes (we'll handle them separately)
-        code = self._strip_includes_and_headers(header)
-
-        # Remove error handling macros for self-contained code
-        code = self._remove_error_handling_macros(code)
-
-        # Strip header guards and extern C wrappers
-        clean_lines = []
-        in_header_guard = False
-        for line in code.split("\n"):
-            stripped = line.strip()
-
-            # Skip header guards
-            if stripped.startswith("#ifndef") and "_H" in stripped:
-                in_header_guard = True
-                continue
-            if stripped.startswith("#define") and "_H" in stripped:
-                continue
-            if stripped.startswith("#endif") and in_header_guard:
-                in_header_guard = False
-                continue
-
-            # Skip extern C wrappers
-            if (
-                stripped.startswith("#ifdef __cplusplus")
-                or stripped.startswith('extern "C"')
-                or (stripped.startswith("#endif") and not in_header_guard)
-                or (stripped == "}" and not in_header_guard)
-            ):
-                continue
-
-            clean_lines.append(line)
-
-        clean_code = "\n".join(clean_lines)
+        # The runtime's string-keyed map template, instantiated for int values.
+        template = self._strip_includes_and_headers(self._load_template("multigen_str_map.h"))
+        clean_code = "#define MGEN_STR_MAP_T multigen_str_int_map\n#define MGEN_STR_MAP_V long long\n" + template
 
         # Return generated container with header comment
         sections = [

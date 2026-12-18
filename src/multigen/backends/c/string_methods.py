@@ -34,7 +34,7 @@ class CStringMethodConverter:
     STRING_RETURNING_METHODS = {"upper", "lower", "strip", "replace", "lstrip", "rstrip"}
 
     # String methods that return other types
-    STRING_OTHER_METHODS = {"find", "split"}
+    STRING_OTHER_METHODS = {"find", "split", "startswith", "endswith", "count"}
 
     # All supported string methods
     SUPPORTED_METHODS = STRING_RETURNING_METHODS | STRING_OTHER_METHODS
@@ -95,14 +95,24 @@ class CStringMethodConverter:
                 raise UnsupportedFeatureError("str.rstrip() takes at most one argument")
 
         elif method_name == "find":
-            if len(args) != 1:
-                raise UnsupportedFeatureError("str.find() requires exactly one argument")
-            return f"multigen_str_find({obj}, {args[0]})"
+            if not 1 <= len(args) <= 3:
+                raise UnsupportedFeatureError("str.find() takes one to three arguments")
+            if len(args) == 1:
+                return f"multigen_str_find({obj}, {args[0]})"
+            end = args[2] if len(args) == 3 else "LLONG_MAX"
+            return f"multigen_str_find_range({obj}, {args[0]}, {args[1]}, {end})"
 
         elif method_name == "replace":
-            if len(args) != 2:
-                raise UnsupportedFeatureError("str.replace() requires exactly two arguments")
-            return f"multigen_str_replace({obj}, {args[0]}, {args[1]})"
+            if len(args) not in (2, 3):
+                raise UnsupportedFeatureError("str.replace() takes two or three arguments")
+            if len(args) == 2:
+                return f"multigen_str_replace({obj}, {args[0]}, {args[1]})"
+            return f"multigen_str_replace_count({obj}, {args[0]}, {args[1]}, {args[2]})"
+
+        elif method_name in ("startswith", "endswith", "count"):
+            if len(args) != 1:
+                raise UnsupportedFeatureError(f"str.{method_name}() takes one str argument here")
+            return f"multigen_str_{method_name}({obj}, {args[0]})"
 
         elif method_name == "split":
             if len(args) == 0:
@@ -236,8 +246,10 @@ def get_string_method_result_type(method_name: str) -> str:
     """
     if method_name == "split":
         return "multigen_string_array_t*"
-    elif method_name == "find":
+    elif method_name in ("find", "count"):
         return "int"
+    elif method_name in ("startswith", "endswith"):
+        return "bool"
     elif method_name in CStringMethodConverter.STRING_RETURNING_METHODS:
         return "char*"
     else:

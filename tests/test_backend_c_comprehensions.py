@@ -36,7 +36,7 @@ def test_list_comp_expr() -> list:
 
         assert "vec_int" in c_code
         assert "for (long long x = 0; x < 3; x += 1)" in c_code
-        assert "(x * 2)" in c_code
+        assert "multigen_mul_int(x, 2)" in c_code
 
     def test_list_comprehension_with_condition(self):
         """Test list comprehension with if condition."""
@@ -70,7 +70,10 @@ def test_list_comp_step() -> list:
         c_code = self.converter.convert_code(python_code)
 
         assert "vec_int" in c_code
-        assert "for (long long i = 0; i < 10; i += 2)" in c_code
+        assert (
+            "for (long long i = 0, __mgen_more = 1; __mgen_more && (i < 10); __mgen_more = !__builtin_add_overflow(i, 2, &i))"
+            in c_code
+        )
 
     def test_list_comprehension_complex_expression(self):
         """Test list comprehension with complex expression."""
@@ -81,7 +84,7 @@ def test_complex_expr() -> list:
         c_code = self.converter.convert_code(python_code)
 
         assert "vec_int" in c_code
-        assert "((x * x) + 1)" in c_code
+        assert "multigen_add_int(multigen_mul_int(x, x), 1)" in c_code
         assert "if ((x > 1))" in c_code
 
     def test_list_comprehension_multiple_generators_error(self):
@@ -125,7 +128,7 @@ class TestDictComprehensions:
     def test_simple_dict_comprehension(self):
         """Test simple dictionary comprehension with range."""
         python_code = """
-def test_dict_comp() -> dict:
+def test_dict_comp() -> dict[int, int]:
     return {x: x * 2 for x in range(3)}
 """
         c_code = self.converter.convert_code(python_code)
@@ -138,7 +141,7 @@ def test_dict_comp() -> dict:
     def test_dict_comprehension_with_condition(self):
         """Test dictionary comprehension with if condition."""
         python_code = """
-def test_dict_comp_condition() -> dict:
+def test_dict_comp_condition() -> dict[int, int]:
     return {x: x * x for x in range(5) if x % 2 == 1}
 """
         c_code = self.converter.convert_code(python_code)
@@ -146,19 +149,22 @@ def test_dict_comp_condition() -> dict:
         assert "map_int_int" in c_code
         assert "for (long long x = 0; x < 5; x += 1)" in c_code
         assert "if ((multigen_mod_int(x, 2) == 1))" in c_code
-        assert "(x * x)" in c_code
+        assert "multigen_mul_int(x, x)" in c_code
 
     def test_dict_comprehension_with_range_parameters(self):
         """Test dictionary comprehension with range parameters."""
         python_code = """
-def test_dict_comp_params(n: int) -> dict:
+def test_dict_comp_params(n: int) -> dict[int, int]:
     return {i: i + 10 for i in range(1, n, 2)}
 """
         c_code = self.converter.convert_code(python_code)
 
         assert "map_int_int" in c_code
-        assert "for (long long i = 1; i < n; i += 2)" in c_code
-        assert "(i + 10)" in c_code
+        assert (
+            "for (long long i = 1, __mgen_more = 1; __mgen_more && (i < n); __mgen_more = !__builtin_add_overflow(i, 2, &i))"
+            in c_code
+        )
+        assert "multigen_add_int(i, 10)" in c_code
 
     def test_dict_comprehension_string_keys(self):
         """Test dictionary comprehension with string keys (hypothetical)."""
@@ -175,7 +181,7 @@ def test_dict_string_keys() -> dict:
     def test_dict_comprehension_multiple_generators_error(self):
         """Test that multiple generators raise appropriate error."""
         python_code = """
-def test_multiple_generators() -> dict:
+def test_multiple_generators() -> dict[int, int]:
     return {x + y: x * y for x in range(2) for y in range(3)}
 """
         with pytest.raises(UnsupportedFeatureError, match="Multiple generators"):
@@ -217,7 +223,7 @@ def filtered(d: dict[int, int]) -> int:
         c_code = self.converter.convert_code(python_code)
         assert "long long k = __mgen_it.ref->first;" in c_code
         assert "long long v = __mgen_it.ref->second;" in c_code
-        assert "if ((v > 20)) map_int_int_insert(&__mgen_dict_result, k, v);" in c_code
+        assert "if ((v > 20)) map_int_int_insert_or_assign(&__mgen_dict_result, k, v);" in c_code
         assert "typeof" not in c_code
 
     def test_list_comprehension_items(self):
@@ -228,10 +234,10 @@ def pair_list(d: dict[int, int]) -> list:
 """
         c_code = self.converter.convert_code(python_code)
         assert "map_int_int_iter __mgen_it = map_int_int_begin(&d)" in c_code
-        assert "vec_int_push(&__mgen_result, (k + v));" in c_code
+        assert "vec_int_push(&__mgen_result, multigen_add_int(k, v));" in c_code
 
-    def test_items_string_keys_rejected(self):
-        """String-keyed maps use the fallback map type, which items() unpacking does not support."""
+    def test_items_string_keys(self):
+        """String-keyed maps iterate through the runtime map's insertion-order iterator."""
         python_code = """
 def f(d: dict[str, int]) -> int:
     t: int = 0
@@ -239,20 +245,30 @@ def f(d: dict[str, int]) -> int:
         t += v
     return t
 """
-        with pytest.raises(UnsupportedFeatureError, match="dict.items"):
-            self.converter.convert_code(python_code)
+        c_code = self.converter.convert_code(python_code)
+        assert "multigen_str_int_map_iter __mgen_it = multigen_str_int_map_begin(d);" in c_code
+        assert "char* k = __mgen_it.ref->key;" in c_code
 
-    def test_items_float_values_rejected_in_comprehension(self):
-        """Comprehension result types are inferred as int, so float values are rejected."""
+    def test_items_float_values_need_an_element_annotation(self):
+        """A bare `-> list` declares vec_int; the comprehension builds vec_double, which would not compile."""
         python_code = """
 def f(d: dict[int, float]) -> list:
     return [v for k, v in d.items()]
 """
-        with pytest.raises(UnsupportedFeatureError, match="map_int_double"):
+        with pytest.raises(UnsupportedFeatureError, match="returns a vec_double but its annotation declares vec_int"):
             self.converter.convert_code(python_code)
 
-    def test_items_loop_variable_bound_outside_rejected(self):
-        """C scopes k to the loop, so a prior binding of k would keep its old value."""
+    def test_items_float_values_in_comprehension(self):
+        """The loop variables carry the map's entry types into the comprehension's element type."""
+        c_code = self.converter.convert_code("""
+def f(d: dict[str, float]) -> list[float]:
+    return [v * 2.0 for k, v in d.items()]
+""")
+        assert "vec_double __mgen_result = {0};" in c_code
+        assert "double v = __mgen_it.ref->value;" in c_code
+
+    def test_items_loop_variable_read_after_loop(self):
+        """k is read after the loop, so the loop assigns the function-scope k instead of declaring its own."""
         python_code = """
 def f(d: dict[int, int]) -> int:
     k: int = 0
@@ -260,8 +276,9 @@ def f(d: dict[int, int]) -> int:
         pass
     return k
 """
-        with pytest.raises(UnsupportedFeatureError, match="bound outside the loop"):
-            self.converter.convert_code(python_code)
+        c_code = self.converter.convert_code(python_code)
+        assert "    k = __mgen_it.ref->first;" in c_code
+        assert "long long v = __mgen_it.ref->second;" in c_code
 
 
 class TestSetComprehensions:
@@ -295,7 +312,7 @@ def test_set_comp_condition() -> set:
         assert "set_int" in c_code
         assert "for (long long x = 0; x < 10; x += 1)" in c_code
         assert "if ((x > 5))" in c_code
-        assert "(x * 3)" in c_code
+        assert "multigen_mul_int(x, 3)" in c_code
 
     def test_set_comprehension_with_range_step(self):
         """Test set comprehension with range step."""
@@ -306,7 +323,10 @@ def test_set_comp_step() -> set:
         c_code = self.converter.convert_code(python_code)
 
         assert "set_int" in c_code
-        assert "for (long long x = 2; x < 20; x += 3)" in c_code
+        assert (
+            "for (long long x = 2, __mgen_more = 1; __mgen_more && (x < 20); __mgen_more = !__builtin_add_overflow(x, 3, &x))"
+            in c_code
+        )
 
     def test_set_comprehension_expression_transformation(self):
         """Test set comprehension with expression transformation."""
@@ -350,7 +370,7 @@ def test_assignment() -> int:
         # Should handle assignment and comprehension
         assert "vec_int" in c_code
         assert "for (long long x = 0; x < 3; x += 1)" in c_code
-        assert "(x * 2)" in c_code
+        assert "multigen_mul_int(x, 2)" in c_code
 
     def test_comprehension_with_function_calls(self):
         """Test comprehension using function calls."""
@@ -392,14 +412,12 @@ class Point:
         self.x: int = x
         self.y: int = y
 
-def test_class_comprehension() -> list:
+def test_class_comprehension() -> list[Point]:
     return [Point(i, i * 2) for i in range(2)]
 """
-        c_code = self.converter.convert_code(python_code)
-
-        # Should handle class instantiation in comprehension
-        assert "Point_new(i, (i * 2))" in c_code
-        assert "for (long long i = 0; i < 2; i += 1)" in c_code
+        # The generated C declared vec_Point before struct Point, so it never built.
+        with pytest.raises(UnsupportedFeatureError, match="Lists of class instances"):
+            self.converter.convert_code(python_code)
 
     def test_mixed_comprehension_types(self):
         """Test function using multiple comprehension types."""
@@ -421,9 +439,9 @@ def test_mixed() -> int:
 @pytest.mark.parametrize(
     "comp_type,syntax,expected_container",
     [
-        ("list", "[x for x in range(3)]", "vec_int"),
-        ("dict", "{x: x * 2 for x in range(3)}", "map_int_int"),
-        ("set", "{x for x in range(3)}", "set_int"),
+        ("list[int]", "[x for x in range(3)]", "vec_int"),
+        ("dict[int, int]", "{x: x * 2 for x in range(3)}", "map_int_int"),
+        ("set[int]", "{x for x in range(3)}", "set_int"),
     ],
 )
 def test_comprehension_types_parametrized(comp_type, syntax, expected_container):
@@ -488,9 +506,10 @@ def test_all_comprehension_samples(sample_comprehensions):
     """Test all sample comprehensions convert successfully."""
     converter = MultiGenPythonToCConverter()
 
+    annotations = {"list": "list[int]", "dict": "dict[int, int]", "set": "set[int]"}
     for name, comp_code in sample_comprehensions.items():
         python_code = f"""
-def test_{name}():
+def test_{name}() -> {annotations[name.rsplit("_", 1)[1]]}:
     return {comp_code}
 """
         # Should not raise exceptions

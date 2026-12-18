@@ -86,7 +86,19 @@ char* multigen_str_strip_chars(const char* str, const char* chars);
  * Python str.find() equivalent
  * Returns index of substring or -1 if not found
  */
-int multigen_str_find(const char* str, const char* substring);
+long long multigen_str_find(const char* str, const char* substring);
+
+/**
+ * Python str semantics over UTF-8: lengths and positions count code points.
+ * find_range takes Python's start/end (negative counts from the end); replace_count takes count < 0 for all.
+ */
+long long multigen_str_len(const char* s);
+long long multigen_str_find_range(const char* s, const char* sub, long long start, long long end);
+char* multigen_str_replace_count(const char* s, const char* old_str, const char* new_str, long long count);
+char* multigen_str_lstrip(const char* s);
+char* multigen_str_rstrip(const char* s);
+char* multigen_str_lstrip_chars(const char* s, const char* chars);
+char* multigen_str_rstrip_chars(const char* s, const char* chars);
 
 /**
  * Python str.replace() equivalent
@@ -115,6 +127,18 @@ char* multigen_int_to_string(long long value);
  * Python str indexing: a new one-character string; a negative index counts from the end.
  * Raises IndexError when out of range.
  */
+/** Bytes in the UTF-8 code point at p, and a new string holding just that code point. */
+size_t multigen_str_char_width(const char* p);
+char* multigen_str_char_at(const char* p);
+
+/** str.startswith, str.endswith and str.count (non-overlapping) with one str argument. */
+bool multigen_str_startswith(const char* s, const char* prefix);
+bool multigen_str_endswith(const char* s, const char* suffix);
+long long multigen_str_count(const char* s, const char* sub);
+
+/** sep.join(items): a new string. */
+char* multigen_str_join(const char* sep, const char* const* items, size_t n);
+
 char* multigen_str_index(const char* s, long long index);
 
 /**
@@ -122,6 +146,10 @@ char* multigen_str_index(const char* s, long long index);
  * the end, and both bounds clamp to [0, len]; pass LLONG_MAX for an omitted stop.
  */
 char* multigen_str_slice(const char* s, long long start, long long stop);
+
+/** Python str slicing s[start:stop:step] by code point; omitted bounds pass has_* false. */
+char* multigen_str_slice_step(const char* s, bool has_start, long long start, bool has_stop, long long stop,
+                              long long step);
 
 /**
  * Python int(s) in base 10: surrounding whitespace, a sign and single

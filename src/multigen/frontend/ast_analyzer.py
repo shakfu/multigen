@@ -33,6 +33,16 @@ def receiver_arg_ids(tree: ast.AST) -> frozenset[int]:
     return frozenset(ids)
 
 
+def is_typevar_call(node: ast.expr) -> bool:
+    """Whether node is `TypeVar(...)` or `typing.TypeVar(...)`."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return (isinstance(func, ast.Name) and func.id == "TypeVar") or (
+        isinstance(func, ast.Attribute) and func.attr == "TypeVar"
+    )
+
+
 class NodeType(Enum):
     """Types of AST nodes we can analyze."""
 
@@ -126,6 +136,7 @@ class AnalysisResult:
     imports: list[str] = field(default_factory=list)
     complexity: StaticComplexity = StaticComplexity.SIMPLE
     errors: list[str] = field(default_factory=list)
+    error_lines: list[Optional[int]] = field(default_factory=list)  # the line of each entry in errors
     warnings: list[str] = field(default_factory=list)
     convertible: bool = True
     conversion_confidence: float = 1.0
@@ -143,6 +154,11 @@ class ASTAnalyzer(ast.NodeVisitor):
         self.node_types: dict[ast.AST, NodeType] = {}
         self.receivers: frozenset[int] = frozenset()
 
+    def _error(self, message: str, line: Optional[int]) -> None:
+        """Record an error and the line it is on."""
+        self.result.errors.append(message)
+        self.result.error_lines.append(line)
+
     def analyze(self, source_code: str) -> AnalysisResult:
         """Analyze Python source code and return analysis results."""
         self._reset()
@@ -153,7 +169,7 @@ class ASTAnalyzer(ast.NodeVisitor):
             self._finalize_analysis()
             return self.result
         except SyntaxError as e:
-            self.result.errors.append(f"Syntax error: {e}")
+            self._error(f"Syntax error: {e}", e.lineno)
             self.result.convertible = False
             self.result.conversion_confidence = 0.0
             return self.result
@@ -195,7 +211,7 @@ class ASTAnalyzer(ast.NodeVisitor):
                 func_info.parameters.append(param_info)
                 func_info.local_variables[arg.arg] = param_info
             else:
-                self.result.errors.append(f"Parameter '{arg.arg}' in function '{node.name}' lacks type annotation")
+                self._error(f"Parameter '{arg.arg}' in function '{node.name}' lacks type annotation", arg.lineno)
                 self.result.convertible = False
 
         # Add function to result first
@@ -264,10 +280,12 @@ class ASTAnalyzer(ast.NodeVisitor):
                         var_info.is_modified = True
                         var_info.usage_count = 1
                         self.result.functions[self.current_function].local_variables[var_name] = var_info
+                    elif is_typevar_call(node.value):
+                        self._error(f"TypeVar '{var_name}' is not supported: use concrete types", node.lineno)
                     else:
                         # Global variables still require explicit annotation
-                        self.result.errors.append(
-                            f"Global variable '{var_name}' used without type annotation declaration"
+                        self._error(
+                            f"Global variable '{var_name}' used without type annotation declaration", node.lineno
                         )
                         self.result.convertible = False
                 else:

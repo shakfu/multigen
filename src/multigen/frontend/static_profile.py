@@ -30,6 +30,9 @@ class StaticProfile:
     # Feature rule keys this profile refuses regardless of their declared
     # status. Backend profiles populate this from measured capability.
     rejected_features: frozenset[str] = frozenset()
+    # Validator forms (FORM_* in subset_validator) this profile accepts although
+    # the shared rules refuse them, because its backend translates them.
+    permitted_forms: frozenset[str] = frozenset()
 
 
 PORTABLE = StaticProfile(
@@ -71,6 +74,15 @@ PROFILES: dict[str, StaticProfile] = {
 }
 
 DEFAULT_PROFILE = PORTABLE
+
+# Targets validated against their own measured profile by default. The others
+# are frozen (docs/dev/c-exit-criteria.md) and keep the portable profile.
+TARGET_DEFAULT_PROFILES: dict[str, str] = {"c": "c"}
+
+
+def default_profile_name(target: str) -> str:
+    """The profile a conversion to `target` uses when none is named."""
+    return TARGET_DEFAULT_PROFILES.get(target, DEFAULT_PROFILE.name)
 
 
 def _backend_profiles() -> dict[str, StaticProfile]:

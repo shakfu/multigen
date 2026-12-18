@@ -22,7 +22,7 @@ def calc(a: int, b: int) -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "long long calc(long long a, long long b)" in c_code
-        assert "return ((a + (b * 2)) - 1);" in c_code
+        assert "return multigen_sub_int(multigen_add_int(a, multigen_mul_int(b, 2)), 1);" in c_code
 
     def test_variable_declarations(self):
         """Test variable declarations and assignments."""
@@ -34,7 +34,7 @@ def test_vars(x: int) -> int:
 """
         c_code = self.converter.convert_code(python_code)
 
-        assert "long long y = (x * 2);" in c_code
+        assert "long long y = multigen_mul_int(x, 2);" in c_code
         assert "double z = 3.14;" in c_code
 
     def test_comparison_operations(self):
@@ -93,7 +93,7 @@ def negate(x: int) -> int:
 """
         c_code = self.converter.convert_code(python_code)
 
-        assert "return (-x);" in c_code
+        assert "return multigen_neg_int(x);" in c_code
 
     def test_multiple_parameters(self):
         """Test functions with multiple parameters."""
@@ -231,7 +231,7 @@ def precedence_test(a: int, b: int, c: int) -> int:
 """
         c_code = self.converter.convert_code(python_code)
 
-        assert "return (a + (b * c));" in c_code
+        assert "return multigen_add_int(a, multigen_mul_int(b, c));" in c_code
 
     def test_parentheses_handling(self):
         """Test parentheses in expressions."""
@@ -241,7 +241,7 @@ def paren_test(a: int, b: int, c: int) -> int:
 """
         c_code = self.converter.convert_code(python_code)
 
-        assert "return ((a + b) * c);" in c_code
+        assert "return multigen_mul_int(multigen_add_int(a, b), c);" in c_code
 
     def test_division_operations(self):
         """Test division operations."""
@@ -251,7 +251,7 @@ def div_test(a: int, b: int) -> int:
 """
         c_code = self.converter.convert_code(python_code)
 
-        assert "return ((double)a / b);" in c_code
+        assert "return multigen_truediv_int(a, b);" in c_code
 
     def test_modulo_operation(self):
         """Test modulo operation."""
@@ -317,17 +317,13 @@ def func2(y: int) -> int:
 
         assert "long long func1(long long x)" in c_code
         assert "long long func2(long long y)" in c_code
-        assert "return (x + 1);" in c_code
-        assert "return (y * 2);" in c_code
+        assert "return multigen_add_int(x, 1);" in c_code
+        assert "return multigen_mul_int(y, 2);" in c_code
 
 
 @pytest.mark.parametrize(
     "python_op,c_op",
     [
-        ("+", "+"),
-        ("-", "-"),
-        ("*", "*"),
-        ("/", "/"),
         ("==", "=="),
         ("!=", "!="),
         ("<", "<"),
@@ -349,9 +345,21 @@ def test_op(a: int, b: int) -> int:
     assert f"a {c_op} b" in c_code
 
 
-@pytest.mark.parametrize("python_op,helper", [("//", "multigen_floordiv_int"), ("%", "multigen_mod_int")])
-def test_int_floor_operator_conversion(python_op, helper):
-    """Int // and % floor like Python, so they call runtime helpers instead of C / and %."""
+@pytest.mark.parametrize(
+    "python_op,helper",
+    [
+        ("//", "multigen_floordiv_int"),
+        ("%", "multigen_mod_int"),
+        ("+", "multigen_add_int"),
+        ("-", "multigen_sub_int"),
+        ("*", "multigen_mul_int"),
+        ("<<", "multigen_lshift_int"),
+        (">>", "multigen_rshift_int"),
+        ("/", "multigen_truediv_int"),
+    ],
+)
+def test_int_helper_operator_conversion(python_op, helper):
+    """Int // and % floor like Python; + - * << >> stop on a result beyond 64 bits; / raises on zero."""
     converter = MultiGenPythonToCConverter()
 
     python_code = f"""

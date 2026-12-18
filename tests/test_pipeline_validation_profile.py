@@ -32,8 +32,14 @@ def _convert(tmp_path, program, profile):
 class TestValidationProfileConfig:
     """The profile is configuration, and an unknown one is caught early."""
 
-    def test_default_is_portable(self):
-        assert PipelineConfig().validation_profile == "portable"
+    def test_c_defaults_to_its_own_profile(self):
+        assert PipelineConfig(target_language="c").validation_profile == "c"
+
+    def test_frozen_targets_default_to_portable(self):
+        assert PipelineConfig(target_language="cpp").validation_profile == "portable"
+
+    def test_named_profile_overrides_the_default(self):
+        assert PipelineConfig(target_language="c", validation_profile="portable").validation_profile == "portable"
 
     def test_unknown_profile_fails_at_construction(self):
         """A typo must not surface halfway through a conversion."""

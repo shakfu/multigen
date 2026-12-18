@@ -20,8 +20,13 @@ multigen check --format json program.py
 ```
 
 The same profile applies during translation, via `--profile` on `convert` and
-`build`, or `PipelineConfig(validation_profile=...)`. Validation runs in phase 1,
-so a rejected construct never reaches a backend.
+`build`, or `PipelineConfig(validation_profile=...)`. Without one, `--target c`
+uses the `c` profile and every other target uses `portable`. Validation runs in
+phase 1, so a rejected construct never reaches a backend.
+
+A backend profile can accept a form the shared rules refuse, when that backend
+translates it (`permitted_forms`). The `c` profile accepts `try`/`else` and
+`except (A, B)`.
 
 ## Constructs with no rule
 
@@ -68,7 +73,7 @@ reported but not fatal, and **rejected** when it fails validation.
 | Data Classes | 2 - structured | FULLY_SUPPORTED | accepted | accepted | Dataclasses mapped to C structs |
 | Dict Items Unpacking | 2 - structured | FULLY_SUPPORTED | accepted | accepted | `for k, v in d.items()` in loops and comprehensions; no tuple value is built |
 | Enumerations | 2 - structured | PLANNED | rejected | rejected | Python enums mapped to C enums |
-| Exception Handling | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | try/except on the built-in exception names, raised as `raise ValueError(...)`. `else`, `finally` and `except ... as e` are refused: no backend translates them correctly. No exception chaining (raise ... from ...); No else or finally clause; No except ... as name; Only built-in exception names, raised with a call |
+| Exception Handling | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | try/except on the built-in exception names, raised as `raise ValueError(...)`. `else`, `finally`, `except ... as e` and `except (A, B)` are refused: no backend translates them correctly. The `c` profile accepts `else` and `except (A, B)`. No exception chaining (raise ... from ...); No else or finally clause; No except ... as name; No tuple of exception types; Only built-in exception names, raised with a call |
 | Generator Expressions | 2 - structured | FULLY_SUPPORTED | accepted | accepted | Generator expressions normalized to list comprehensions (eager collection) |
 | Generator Functions | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | Generator functions with yield/yield from (eager collection to list). No .send() or .throw() |
 | Lists | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | Lists as arrays with size tracking. Fixed size or bounded growth; Homogeneous element types |

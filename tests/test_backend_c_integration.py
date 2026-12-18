@@ -223,7 +223,7 @@ def fibonacci(n: int) -> int:
         assert "long long fibonacci(long long n)" in c_code
         assert "if (n <= 1)" in c_code or "if ((n <= 1))" in c_code
         assert "return n;" in c_code
-        assert "fibonacci((n - 1))" in c_code
+        assert "fibonacci(multigen_sub_int(n, 1))" in c_code
 
     def test_container_usage_integration(self):
         """Test integration with container usage."""

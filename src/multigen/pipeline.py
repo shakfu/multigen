@@ -65,7 +65,7 @@ try:
     )
     from .frontend.base import AnalysisLevel, OptimizationLevel as FrontendOptimizationLevel
     from .frontend.python_constraints import PythonConstraintChecker
-    from .frontend.static_profile import DEFAULT_PROFILE, get_profile
+    from .frontend.static_profile import default_profile_name, get_profile
     from .frontend.static_validation import StaticValidator
     from .frontend.verifiers.theorem_prover import ProofStatus
 
@@ -74,8 +74,6 @@ except ImportError:
     # Fallback if frontend components not available
     FRONTEND_AVAILABLE = False
 
-# Named here so PipelineConfig has a default even without the frontend.
-DEFAULT_VALIDATION_PROFILE = DEFAULT_PROFILE.name if FRONTEND_AVAILABLE else "portable"
 
 # Import Z3 for formal verification (optional)
 try:
@@ -140,7 +138,8 @@ class PipelineConfig:
     enable_advanced_analysis: bool = True
     enable_optimizations: bool = True
     # Policy the source is judged against in Phase 1. See frontend.static_profile.
-    validation_profile: str = DEFAULT_VALIDATION_PROFILE
+    # None selects the target's default (default_profile_name).
+    validation_profile: Optional[str] = None
     enable_formal_verification: bool = False  # Z3-based formal verification (optional)
     strict_verification: bool = (
         False  # Halt code generation on verification failures (requires enable_formal_verification)
@@ -156,6 +155,8 @@ class PipelineConfig:
             self.include_dirs = []
         if self.libraries is None:
             self.libraries = []
+        if self.validation_profile is None:
+            self.validation_profile = default_profile_name(self.target_language) if FRONTEND_AVAILABLE else "portable"
 
 
 @dataclass

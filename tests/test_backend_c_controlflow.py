@@ -40,7 +40,7 @@ def count_down(n: int) -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "while ((n > 0))" in c_code
-        assert "n = (n - 1);" in c_code
+        assert "n = multigen_sub_int(n, 1);" in c_code
 
     def test_for_range_simple(self):
         """Test simple for range loop."""
@@ -54,7 +54,7 @@ def sum_n(n: int) -> int:
         c_code = self.converter.convert_code(python_code)
 
         assert "for (long long i = 0; i < n; i += 1)" in c_code
-        assert "total = (total + i);" in c_code
+        assert "total = multigen_add_int(total, i);" in c_code
 
     def test_for_range_with_start_stop(self):
         """Test for range with start and stop."""
@@ -80,7 +80,10 @@ def sum_step(n: int) -> int:
 """
         c_code = self.converter.convert_code(python_code)
 
-        assert "for (long long i = 0; i < n; i += 2)" in c_code
+        assert (
+            "for (long long i = 0, __mgen_more = 1; __mgen_more && (i < n); __mgen_more = !__builtin_add_overflow(i, 2, &i))"
+            in c_code
+        )
 
     def test_nested_control_flow(self):
         """Test nested control structures."""

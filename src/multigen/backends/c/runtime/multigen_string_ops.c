@@ -5,8 +5,10 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "multigen_string_ops.h"
+#include "multigen_python_ops.h"
 #include <stdarg.h>
 #include <stdbool.h>
+#include "multigen_unicode_case.h"
 
 // String array implementation
 multigen_string_array_t* multigen_string_array_new(void) {
@@ -120,227 +122,409 @@ char* multigen_strdup(const char* str) {
     return result;
 }
 
-char* multigen_str_upper(const char* str) {
-    if (!str) {
-        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "String is NULL");
-        return NULL;
+
+
+// ---- Python str semantics over UTF-8: positions and lengths count code points. ----
+
+// Decode one code point at p into *cp; return its byte length. An invalid byte counts as one code point.
+static size_t utf8_decode(const char* p, unsigned* cp) {
+    const unsigned char* u = (const unsigned char*)p;
+    size_t n = u[0] < 0x80 ? 1 : (u[0] >> 5) == 0x6 ? 2 : (u[0] >> 4) == 0xE ? 3 : (u[0] >> 3) == 0x1E ? 4 : 0;
+    if (n == 0) {
+        *cp = u[0];
+        return 1;
     }
-
-    char* result = multigen_strdup(str);
-    if (!result) return NULL;
-
-    for (char* p = result; *p; p++) {
-        *p = toupper((unsigned char)*p);
-    }
-
-    return result;
-}
-
-char* multigen_str_lower(const char* str) {
-    if (!str) {
-        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "String is NULL");
-        return NULL;
-    }
-
-    char* result = multigen_strdup(str);
-    if (!result) return NULL;
-
-    for (char* p = result; *p; p++) {
-        *p = tolower((unsigned char)*p);
-    }
-
-    return result;
-}
-
-char* multigen_str_strip(const char* str) {
-    if (!str) {
-        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "String is NULL");
-        return NULL;
-    }
-
-    // Find start (skip leading whitespace)
-    while (*str && isspace((unsigned char)*str)) {
-        str++;
-    }
-
-    if (!*str) {
-        // String was all whitespace
-        return multigen_strdup("");
-    }
-
-    // Find end (skip trailing whitespace)
-    const char* end = str + strlen(str) - 1;
-    while (end > str && isspace((unsigned char)*end)) {
-        end--;
-    }
-
-    // Calculate length and allocate
-    size_t len = end - str + 1;
-    char* result = malloc(len + 1);
-    if (!result) {
-        MGEN_SET_ERROR(MGEN_ERROR_MEMORY, "Failed to allocate memory for string");
-        return NULL;
-    }
-
-    strncpy(result, str, len);
-    result[len] = '\0';
-
-    return result;
-}
-
-char* multigen_str_strip_chars(const char* str, const char* chars) {
-    if (!str) {
-        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "String is NULL");
-        return NULL;
-    }
-
-    if (!chars || !*chars) {
-        return multigen_str_strip(str);
-    }
-
-    // Find start (skip leading chars)
-    while (*str && strchr(chars, *str)) {
-        str++;
-    }
-
-    if (!*str) {
-        // String was all strip chars
-        return multigen_strdup("");
-    }
-
-    // Find end (skip trailing chars)
-    const char* end = str + strlen(str) - 1;
-    while (end > str && strchr(chars, *end)) {
-        end--;
-    }
-
-    // Calculate length and allocate
-    size_t len = end - str + 1;
-    char* result = malloc(len + 1);
-    if (!result) {
-        MGEN_SET_ERROR(MGEN_ERROR_MEMORY, "Failed to allocate memory for string");
-        return NULL;
-    }
-
-    strncpy(result, str, len);
-    result[len] = '\0';
-
-    return result;
-}
-
-int multigen_str_find(const char* str, const char* substring) {
-    if (!str || !substring) {
-        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "String or substring is NULL");
-        return -1;
-    }
-
-    const char* found = strstr(str, substring);
-    if (found) {
-        return (int)(found - str);
-    }
-
-    return -1;  // Not found
-}
-
-char* multigen_str_replace(const char* str, const char* old_str, const char* new_str) {
-    if (!str || !old_str || !new_str) {
-        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "String arguments cannot be NULL");
-        return NULL;
-    }
-
-    size_t old_len = strlen(old_str);
-    size_t new_len = strlen(new_str);
-
-    if (old_len == 0) {
-        return multigen_strdup(str);  // Can't replace empty string
-    }
-
-    // Count occurrences to calculate result size
-    const char* pos = str;
-    int count = 0;
-    while ((pos = strstr(pos, old_str)) != NULL) {
-        count++;
-        pos += old_len;
-    }
-
-    if (count == 0) {
-        return multigen_strdup(str);  // No replacements needed
-    }
-
-    // Calculate result size
-    size_t result_len = strlen(str) - count * old_len + count * new_len;
-    char* result = malloc(result_len + 1);
-    if (!result) {
-        MGEN_SET_ERROR(MGEN_ERROR_MEMORY, "Failed to allocate memory for string");
-        return NULL;
-    }
-
-    // Build result string
-    char* dest = result;
-    const char* src = str;
-
-    while ((pos = strstr(src, old_str)) != NULL) {
-        // Copy part before match
-        size_t prefix_len = pos - src;
-        strncpy(dest, src, prefix_len);
-        dest += prefix_len;
-
-        // Copy replacement
-        strcpy(dest, new_str);
-        dest += new_len;
-
-        // Move past the match
-        src = pos + old_len;
-    }
-
-    // Copy remaining part
-    strcpy(dest, src);
-
-    return result;
-}
-
-multigen_string_array_t* multigen_str_split(const char* str, const char* delimiter) {
-    if (!str) {
-        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "String is NULL");
-        return NULL;
-    }
-
-    multigen_string_array_t* result = multigen_string_array_new();
-    if (!result) return NULL;
-
-    // Make a copy since strtok modifies the string
-    char* str_copy = multigen_strdup(str);
-    if (!str_copy) {
-        multigen_string_array_free(result);
-        return NULL;
-    }
-
-    char* token;
-    char* saveptr = NULL;  // For thread-safe strtok_r
-
-    if (!delimiter) {
-        // Split on whitespace
-        token = strtok_r(str_copy, " \t\n\r\f\v", &saveptr);
-    } else {
-        // Split on delimiter
-        token = strtok_r(str_copy, delimiter, &saveptr);
-    }
-
-    while (token != NULL) {
-        char* token_copy = multigen_strdup(token);
-        if (token_copy) {
-            multigen_string_array_add(result, token_copy);
+    unsigned c = n == 1 ? u[0] : u[0] & (0x7Fu >> n);
+    for (size_t i = 1; i < n; i++) {
+        if ((u[i] & 0xC0) != 0x80) {
+            *cp = u[0];
+            return 1;
         }
+        c = (c << 6) | (u[i] & 0x3F);
+    }
+    *cp = c;
+    return n;
+}
 
-        if (!delimiter) {
-            token = strtok_r(NULL, " \t\n\r\f\v", &saveptr);
+// Python's str.isspace() set.
+static bool py_isspace(unsigned c) {
+    return (c >= 0x09 && c <= 0x0D) || (c >= 0x1C && c <= 0x20) || c == 0x85 || c == 0xA0 || c == 0x1680 ||
+           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+
+
+static int compare_case_map(const void* key, const void* entry) {
+    uint32_t c = *(const uint32_t*)key, from = ((const multigen_case_map_t*)entry)->from;
+    return c < from ? -1 : c > from;
+}
+
+static int compare_case_range(const void* key, const void* entry) {
+    uint32_t c = *(const uint32_t*)key;
+    const multigen_case_range_t* r = entry;
+    return c < r->first ? -1 : c > r->last;
+}
+
+static bool in_ranges(const multigen_case_range_t* ranges, size_t n, uint32_t c) {
+    return bsearch(&c, ranges, n, sizeof *ranges, compare_case_range) != NULL;
+}
+
+#define MGEN_COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+static size_t utf8_encode(uint32_t c, char* out) {
+    if (c < 0x80) return out[0] = (char)c, 1;
+    if (c < 0x800) return out[0] = (char)(0xC0 | c >> 6), out[1] = (char)(0x80 | (c & 0x3F)), 2;
+    if (c < 0x10000) {
+        out[0] = (char)(0xE0 | c >> 12), out[1] = (char)(0x80 | ((c >> 6) & 0x3F)), out[2] = (char)(0x80 | (c & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | c >> 18), out[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((c >> 6) & 0x3F)), out[3] = (char)(0x80 | (c & 0x3F));
+    return 4;
+}
+
+// CPython's handle_capital_sigma: U+03A3 at p is final when, skipping case-ignorable code points,
+// the previous one is cased and no following one is.
+static bool is_final_sigma(const char* s, const char* p, size_t sigma_bytes) {
+    unsigned c = 0;
+    bool found = false;
+    for (const char* q = p; q > s;) {
+        do q--; while (q > s && ((unsigned char)*q & 0xC0) == 0x80);
+        utf8_decode(q, &c);
+        if (!in_ranges(multigen_case_ignorable_ranges, MGEN_COUNT(multigen_case_ignorable_ranges), c)) {
+            found = true;
+            break;
+        }
+    }
+    if (!found || !in_ranges(multigen_cased_ranges, MGEN_COUNT(multigen_cased_ranges), c)) return false;
+    for (const char* q = p + sigma_bytes; *q;) {
+        q += utf8_decode(q, &c);
+        if (!in_ranges(multigen_case_ignorable_ranges, MGEN_COUNT(multigen_case_ignorable_ranges), c)) {
+            return !in_ranges(multigen_cased_ranges, MGEN_COUNT(multigen_cased_ranges), c);
+        }
+    }
+    return true;
+}
+
+// Map every code point through table; out NULL only measures. Returns the byte length.
+static size_t case_convert(const char* s, const multigen_case_map_t* table, size_t n, bool lower, char* out) {
+    size_t len = 0;
+    char buf[4];
+    for (const char* p = s; *p;) {
+        unsigned char ascii = (unsigned char)*p;
+        if (ascii < 0x80) {
+            // ASCII maps only A-Z and a-z, so skip the table.
+            if (out) out[len] = (char)(lower ? (ascii >= 'A' && ascii <= 'Z' ? ascii + 32 : ascii)
+                                             : (ascii >= 'a' && ascii <= 'z' ? ascii - 32 : ascii));
+            len++;
+            p++;
+            continue;
+        }
+        unsigned c;
+        size_t step = utf8_decode(p, &c);
+        const multigen_case_map_t* m = NULL;
+        uint32_t sigma = 0;
+        bool valid = step > 1 || c < 0x80;  // An invalid byte is copied, never case-mapped.
+        if (valid && lower && c == 0x3A3) {
+            sigma = is_final_sigma(s, p, step) ? 0x3C2 : 0x3C3;
+        } else if (valid) {
+            uint32_t key = c;
+            m = bsearch(&key, table, n, sizeof *table, compare_case_map);
+        }
+        if (sigma || m) {
+            const uint32_t* to = m ? m->to : &sigma;
+            for (int i = 0; i < 3 && to[i]; i++) {
+                size_t k = utf8_encode(to[i], buf);
+                if (out) memcpy(out + len, buf, k);
+                len += k;
+                if (!m) break;
+            }
         } else {
-            token = strtok_r(NULL, delimiter, &saveptr);
+            if (out) memcpy(out + len, p, step);
+            len += step;
+        }
+        p += step;
+    }
+    return len;
+}
+
+static char* case_string(const char* s, bool lower) {
+    const multigen_case_map_t* table = lower ? multigen_lower_map : multigen_upper_map;
+    size_t n = lower ? MGEN_COUNT(multigen_lower_map) : MGEN_COUNT(multigen_upper_map);
+    size_t len = case_convert(s, table, n, lower, NULL);
+    char* r = malloc(len + 1);
+    if (!r) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate string");
+    case_convert(s, table, n, lower, r);
+    r[len] = '\0';
+    return r;
+}
+
+char* multigen_str_upper(const char* s) { return case_string(s, false); }
+char* multigen_str_lower(const char* s) { return case_string(s, true); }
+
+long long multigen_str_len(const char* s) {
+    long long n = 0;
+    unsigned cp;
+    for (const char* p = s; *p; p += utf8_decode(p, &cp)) n++;
+    return n;
+}
+
+// Byte offset of code point index i (0 <= i <= len).
+static size_t cp_offset(const char* s, long long i) {
+    const char* p = s;
+    unsigned cp;
+    while (i-- > 0 && *p) p += utf8_decode(p, &cp);
+    return (size_t)(p - s);
+}
+
+static char* dup_range(const char* s, size_t n) {
+    char* r = malloc(n + 1);
+    if (!r) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate string");
+    memcpy(r, s, n);
+    r[n] = '\0';
+    return r;
+}
+
+// True if the code point at p is in chars (a UTF-8 string), or is whitespace when chars is NULL.
+static bool strip_match(const char* chars, unsigned c) {
+    if (!chars) return py_isspace(c);
+    unsigned x;
+    for (const char* q = chars; *q;) {
+        q += utf8_decode(q, &x);
+        if (x == c) return true;
+    }
+    return false;
+}
+
+// left/right select lstrip, rstrip or strip.
+static char* strip_impl(const char* s, const char* chars, bool left, bool right) {
+    const char* start = s;
+    unsigned c;
+    if (left) {
+        while (*start) {
+            size_t n = utf8_decode(start, &c);
+            if (!strip_match(chars, c)) break;
+            start += n;
         }
     }
+    const char* end = start + strlen(start);
+    if (right) {
+        // Scan forward, remembering where the trailing run of strippable code points began.
+        const char* run = end;
+        for (const char* p = start; *p;) {
+            size_t n = utf8_decode(p, &c);
+            if (strip_match(chars, c)) {
+                if (run == end) run = p;
+            } else {
+                run = end;
+            }
+            p += n;
+        }
+        end = run;
+    }
+    return dup_range(start, (size_t)(end - start));
+}
 
-    free(str_copy);
+char* multigen_str_strip(const char* s) { return strip_impl(s, NULL, true, true); }
+char* multigen_str_lstrip(const char* s) { return strip_impl(s, NULL, true, false); }
+char* multigen_str_rstrip(const char* s) { return strip_impl(s, NULL, false, true); }
+char* multigen_str_strip_chars(const char* s, const char* chars) { return strip_impl(s, chars, true, true); }
+char* multigen_str_lstrip_chars(const char* s, const char* chars) { return strip_impl(s, chars, true, false); }
+char* multigen_str_rstrip_chars(const char* s, const char* chars) { return strip_impl(s, chars, false, true); }
+
+long long multigen_str_find_range(const char* s, const char* sub, long long start, long long end) {
+    // CPython's ADJUST_INDICES, then "not found" when the window is shorter than sub.
+    long long len = multigen_str_len(s);
+    if (end > len) end = len;
+    else if (end < 0 && (end += len) < 0) end = 0;
+    if (start < 0 && (start += len) < 0) start = 0;
+    if (end - start < multigen_str_len(sub)) return -1;
+    size_t from = cp_offset(s, start), to = cp_offset(s, end), sub_bytes = strlen(sub);
+    // Step by code point, so a match never starts inside a multi-byte character.
+    unsigned cp;
+    long long index = start;
+    for (size_t i = from; i + sub_bytes <= to; i += utf8_decode(s + i, &cp), index++) {
+        if (memcmp(s + i, sub, sub_bytes) == 0) return index;
+        if (!s[i]) break;
+    }
+    return -1;
+}
+
+long long multigen_str_find(const char* s, const char* sub) {
+    return multigen_str_find_range(s, sub, 0, LLONG_MAX);
+}
+
+bool multigen_str_startswith(const char* s, const char* prefix) {
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
+bool multigen_str_endswith(const char* s, const char* suffix) {
+    size_t n = strlen(s), m = strlen(suffix);
+    return m <= n && memcmp(s + n - m, suffix, m) == 0;
+}
+
+long long multigen_str_count(const char* s, const char* sub) {
+    size_t m = strlen(sub);
+    if (m == 0) {
+        return multigen_str_len(s) + 1;  // Python counts the gap before every code point and at the end.
+    }
+    long long count = 0;
+    for (const char* hit = strstr(s, sub); hit; hit = strstr(hit + m, sub)) {
+        count++;
+    }
+    return count;
+}
+
+char* multigen_str_join(const char* sep, const char* const* items, size_t n) {
+    size_t sep_n = strlen(sep), total = 1;
+    for (size_t i = 0; i < n; i++) {
+        total += strlen(items[i]) + (i ? sep_n : 0);
+    }
+    char* out = malloc(total);
+    if (!out) {
+        abort();
+    }
+    char* w = out;
+    for (size_t i = 0; i < n; i++) {
+        if (i) {
+            memcpy(w, sep, sep_n);
+            w += sep_n;
+        }
+        size_t len = strlen(items[i]);
+        memcpy(w, items[i], len);
+        w += len;
+    }
+    *w = '\0';
+    return out;
+}
+
+char* multigen_str_replace_count(const char* s, const char* old, const char* new_str, long long count) {
+    size_t old_n = strlen(old), new_n = strlen(new_str), n = strlen(s);
+    if (count < 0) count = LLONG_MAX;
+    // Worst case: every position matches (an empty old inserts before every code point and at the end).
+    size_t slots = old_n ? n / old_n : n + 1;
+    size_t cap = n + slots * new_n + 1;
+    char* r = malloc(cap);
+    if (!r) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate string");
+    char* w = r;
+    const char* p = s;
+    unsigned cp;
+    while (*p || (old_n == 0 && count > 0)) {
+        if (count > 0 && strncmp(p, old, old_n) == 0) {
+            memcpy(w, new_str, new_n), w += new_n;
+            count--;
+            if (old_n) {
+                p += old_n;
+                continue;
+            }
+            if (!*p) break;
+        }
+        if (!*p) break;
+        size_t step = utf8_decode(p, &cp);
+        memcpy(w, p, step), w += step, p += step;
+    }
+    *w = '\0';
+    return r;
+}
+
+char* multigen_str_replace(const char* s, const char* old, const char* new_str) {
+    return multigen_str_replace_count(s, old, new_str, -1);
+}
+
+multigen_string_array_t* multigen_str_split(const char* s, const char* sep) {
+    multigen_string_array_t* result = multigen_string_array_new();
+    if (!result) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate list");
+    if (sep && !*sep) mgen_throw(MGEN_ERROR_VALUE, "empty separator");
+    unsigned c;
+    if (sep) {
+        // Exact separator: every occurrence splits, so empty fields are kept.
+        size_t sep_n = strlen(sep);
+        const char* field = s;
+        for (const char* hit; (hit = strstr(field, sep)) != NULL; field = hit + sep_n) {
+            multigen_string_array_add(result, dup_range(field, (size_t)(hit - field)));
+        }
+        multigen_string_array_add(result, multigen_strdup(field));
+        return result;
+    }
+    // No separator: runs of whitespace split, and no field is empty.
+    const char* p = s;
+    const char* word = NULL;
+    while (*p) {
+        size_t n = utf8_decode(p, &c);
+        if (py_isspace(c)) {
+            if (word) multigen_string_array_add(result, dup_range(word, (size_t)(p - word)));
+            word = NULL;
+        } else if (!word) {
+            word = p;
+        }
+        p += n;
+    }
+    if (word) multigen_string_array_add(result, dup_range(word, (size_t)(p - word)));
     return result;
+}
+
+size_t multigen_str_char_width(const char* p) {
+    unsigned cp;
+    return utf8_decode(p, &cp);
+}
+
+char* multigen_str_char_at(const char* p) {
+    return dup_range(p, multigen_str_char_width(p));
+}
+
+char* multigen_str_index(const char* s, long long index) {
+    long long size = multigen_str_len(s);
+    if (index < 0) index += size;
+    if (index < 0 || index >= size) mgen_throw(MGEN_ERROR_INDEX, "string index out of range");
+    const char* p = s + cp_offset(s, index);
+    unsigned cp;
+    return dup_range(p, utf8_decode(p, &cp));
+}
+
+static long long clamp_bound(long long bound, long long size) {
+    if (bound < 0) {
+        bound += size;
+        return bound < 0 ? 0 : bound;
+    }
+    return bound > size ? size : bound;
+}
+
+char* multigen_str_slice(const char* s, long long start, long long stop) {
+    long long size = multigen_str_len(s);
+    start = clamp_bound(start, size);
+    stop = clamp_bound(stop, size);
+    if (stop <= start) return multigen_strdup("");
+    size_t from = cp_offset(s, start);
+    return dup_range(s + from, cp_offset(s + from, stop - start));
+}
+
+char* multigen_str_slice_step(const char* s, bool has_start, long long start, bool has_stop, long long stop,
+                              long long step) {
+    long long size = multigen_str_len(s);
+    long long first;
+    long long count = multigen_slice_adjust(size, has_start, start, has_stop, stop, step, &first);
+    // Byte offset of each code point, so a negative step can walk backwards.
+    size_t* offsets = malloc((size_t)(size + 1) * sizeof *offsets);
+    char* out = malloc((size_t)count * 4 + 1);
+    if (!offsets || !out) {
+        abort();
+    }
+    size_t at = 0;
+    for (long long i = 0; i < size; i++) {
+        unsigned cp;
+        offsets[i] = at;
+        at += utf8_decode(s + at, &cp);
+    }
+    offsets[size] = at;
+    char* end = out;
+    for (long long k = 0; k < count; k++) {
+        long long i = first + k * step;
+        size_t n = offsets[i + 1] - offsets[i];
+        memcpy(end, s + offsets[i], n);
+        end += n;
+    }
+    *end = '\0';
+    free(offsets);
+    return out;
 }
 
 // F-string support functions
@@ -354,45 +538,6 @@ char* multigen_int_to_string(long long value) {
         return NULL;
     }
     snprintf(result, 21, "%lld", value);
-    return result;
-}
-
-char* multigen_str_index(const char* s, long long index) {
-    long long size = (long long)strlen(s);
-    if (index < 0) {
-        index += size;
-    }
-    if (index < 0 || index >= size) {
-        mgen_throw(MGEN_ERROR_INDEX, "string index out of range");
-    }
-    char* result = malloc(2);
-    if (!result) {
-        mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate memory for string index");
-    }
-    result[0] = s[index];
-    result[1] = '\0';
-    return result;
-}
-
-static long long multigen_clamp_bound(long long bound, long long size) {
-    if (bound < 0) {
-        bound += size;
-        return bound < 0 ? 0 : bound;
-    }
-    return bound > size ? size : bound;
-}
-
-char* multigen_str_slice(const char* s, long long start, long long stop) {
-    long long size = (long long)strlen(s);
-    start = multigen_clamp_bound(start, size);
-    stop = multigen_clamp_bound(stop, size);
-    long long length = stop > start ? stop - start : 0;
-    char* result = malloc((size_t)length + 1);
-    if (!result) {
-        mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate memory for string slice");
-    }
-    memcpy(result, s + start, (size_t)length);
-    result[length] = '\0';
     return result;
 }
 
@@ -431,8 +576,8 @@ long long multigen_str_to_int(const char* s) {
         mgen_throw(MGEN_ERROR_VALUE, message);
     }
     if (overflow) {
-        snprintf(message, sizeof(message), "int() of '%s' does not fit in 64 bits", s);
-        mgen_throw(MGEN_ERROR_VALUE, message);
+        snprintf(message, sizeof(message), "int() of '%s' needs more than 64 bits", s);
+        mgen_overflow(message);
     }
     return negative ? (long long)(0 - value) : (long long)value;
 }

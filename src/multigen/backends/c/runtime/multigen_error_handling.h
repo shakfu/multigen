@@ -174,6 +174,27 @@ const char* mgen_current_exception_message(void);
  */
 void mgen_rethrow(void);
 
+/* The exception a handler caught. A nested handler replaces the current one, so each handler keeps a copy. */
+typedef struct {
+    multigen_error_t type;
+    char message[256];
+} mgen_caught_t;
+
+mgen_caught_t mgen_catch_current(void);
+
+/**
+ * Stop the program: an int result needs more than 64 bits.
+ * Python ints are unbounded, so no Python handler expects this; it cannot be caught.
+ * Prints "OverflowError: <message>" and exits 1, as an uncaught Python exception does.
+ */
+__attribute__((cold)) _Noreturn void mgen_overflow(const char* message);
+
+/**
+ * Stop the program: a value C cannot represent, such as the complex result of (-8.0) ** 0.5.
+ * Prints "multigen: <message>" and exits 1; it cannot be caught, for the reason given at mgen_overflow.
+ */
+__attribute__((cold)) _Noreturn void mgen_unsupported(const char* message);
+
 // Takes an object's address so the compiler keeps it in memory, not registers.
 // C leaves a non-volatile local changed after setjmp indeterminate after longjmp
 // (C11 7.13.2.1p3); a struct cannot be volatile while passed to non-volatile APIs.
@@ -187,6 +208,10 @@ void mgen_rethrow(void);
 
 #define MGEN_CATCH(exception_type) \
         } else if (mgen_current_exception_type() == (exception_type)) {
+
+// One handler for several types: `except (A, B)`.
+#define MGEN_CATCH_IF(condition) \
+        } else if (condition) {
 
 #define MGEN_CATCH_ALL \
         } else if (1) {

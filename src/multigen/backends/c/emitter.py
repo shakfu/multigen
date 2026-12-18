@@ -68,7 +68,7 @@ class CEmitter(AbstractEmitter):
         except UnsupportedFeatureError as e:
             # Log detailed error and fail gracefully
             error_msg = f"C backend does not support: {e}"
-            raise UnsupportedFeatureError(error_msg) from e
+            raise UnsupportedFeatureError(error_msg, location=e.context.location) from e
         except Exception as e:
             # Unexpected error - provide diagnostics
             error_msg = f"C code generation failed: {e}\nPlease report this issue with the input file."

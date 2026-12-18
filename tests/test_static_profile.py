@@ -88,3 +88,22 @@ class TestProfileApplication:
                 offenders[path] = report.violations
 
         assert offenders == {}
+
+
+class TestPermittedForms:
+    """Only a backend that translates a refused form may permit it."""
+
+    def test_only_c_permits_forms(self):
+        from multigen.backends.registry import registry
+
+        permitting = {name for name in registry.list_backends() if get_profile(name).permitted_forms}
+        assert permitting == {"c"}
+        assert not PORTABLE.permitted_forms
+        assert not STRICT_STATIC.permitted_forms
+
+    def test_portable_still_refuses_try_else(self):
+        code = (
+            "def f() -> None:\n    try:\n        pass\n    except ValueError:\n        pass\n    else:\n        pass\n"
+        )
+        assert not StaticValidator(PORTABLE).validate_code(code).is_valid
+        assert StaticValidator(get_profile("c")).validate_code(code).is_valid

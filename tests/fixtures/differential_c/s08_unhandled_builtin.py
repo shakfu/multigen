@@ -2,7 +2,7 @@
 
 
 def main() -> int:
-    print(chr(97))
+    print(divmod(7, 2))
     return 0
 
 

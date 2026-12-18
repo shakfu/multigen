@@ -10,30 +10,37 @@ C is done when every criterion below holds.
 
 These decisions apply to every backend. Settle them before C work fixes their behaviour.
 
-- **Integer overflow.** Python ints are unbounded. C wraps (undefined behaviour) except in `**`.
-  Proposal: `int` is 64-bit and overflow traps. Also settles `int(str)` above 64 bits.
-- **Dict and set iteration order.** Insertion order, refused iteration, or documented hash order.
-  Blocks H7 and H12. C set iteration already prints a different order from CPython, silently.
-- **`break` and `continue`.** They pass validation, but no backend translates them.
-- **Operations that raise.** `static_profile.py` records `10 // 0` inside `try` dying of SIGFPE.
-  `differential_errors/zero_division_*.py` now pass, so check whether this note is stale.
+- ~~**Integer overflow.**~~ Decided: `int` is 64-bit; a result beyond it stops the program
+  (`docs/dev/semantic-contracts.md`). C conforms (`c29`-`c42`).
+- ~~**Dict and set iteration order.**~~ Decided (`docs/dev/semantic-contracts.md`): dicts iterate in insertion order; a set loop
+  is accepted only when its result does not depend on order, otherwise refused
+  (`c24_dict_insertion_order`, `c26_set_loop_order_free`, `c27_set_loop_order_dependent`).
+- ~~**`break` and `continue`.**~~ C translates them, including inside `try` and `with` (`c43`, `c44`).
+- ~~**Operations that raise.**~~ Audited for C (`c46`-`c49`): `//`, `%`, `/`, `**`, indexing, list
+  stores, dict keys, `pop`, `min`, `int()` raise as CPython does. The SIGFPE note in
+  `static_profile.py` is stale for C; `strict-static` still excludes exceptions for all backends.
+  The `math` functions follow CPython's domain and range errors (`c50`-`c52`).
 
 ## Criteria
 
 1. **No wrong answers.** If the `c` profile accepts a program, the program builds.
    Its stdout and exit status then match CPython's.
    Anything else must be refused, with a diagnostic, before code is generated.
-2. **The C profile is the default for `--target c`.** Today `convert` and `build` use `portable`.
-   `portable` accepts generators, which the `c` profile rejects (`STATIC.BACKEND_UNSUPPORTED`).
-   They reach `gcc` and fail there.
+2. ~~**The C profile is the default for `--target c`.**~~ Done: `convert`, `build` and
+   `PipelineConfig` use the `c` profile for C unless another is named.
 3. **Every accepted sub-form has a differential fixture.** This means each row the `c` profile
    accepts in `docs/supported_syntax.md`, and each form named in that row's notes.
    One capability probe per feature is not enough: see the evidence below.
+   Progress: `c76`-`c92` give each accepted row a combined fixture (2026-12-18). The forms the notes
+   name are covered by `c17` (format specs), `c07`, `c18`, `c97`, `c98` (`with`), `c96` (two `for`
+   clauses), `c99` (conversion flags) and `c94`, `c95` (`TypeVar`). The `generics` row is measured on
+   subscripted annotations, which every fixture uses.
 4. **Zero known failures.** No `"c"` entries in `KNOWN_FAILURES` in `tests/test_compilation.py`.
    `tests/test_c_differential_probes.py` has an empty `KNOWN_FAILURES`.
 5. **Every C item in `TODO.md` is closed,** either fixed or turned into a validation refusal.
 6. **The sanitizers run clean.** ASan and UBSan over the C differential corpus report nothing.
-   This covers the `cstr_from` leaks and signed overflow. No C sanitizer target exists yet.
+   This covers the `cstr_from` leaks and signed overflow. `make test-c-sanitize` runs them:
+   all 114 accepted probes are clean with leak detection off (2026-12-18). Leaks remain open.
 
 ## Evidence (2026-12-18)
 
@@ -67,25 +74,64 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - ~~File handle methods in `with open`.~~ Fixed: `write`, `read`, `readline`; the file closes on `return` and on exceptions (`c18_with_open_file_methods`).
 - ~~`set[str]` maps to `set_int`.~~ Fixed (`c20_set_of_str`). Also fixed: `set.remove()` of a missing element did not raise
   (`c19_set_remove_missing`); `list[str]` elements were STC `cstr` used as ints (`c21_list_of_str_elements`).
-- Set iteration order (see prerequisites).
+- ~~Set iteration order.~~ Order-dependent set loops are refused (`c27_set_loop_order_dependent`).
 - Comprehensions over a `str.split()` result (`multigen_string_array_t*`) are refused.
+- `str` code points (`len`, index, slice, `find`), `split`, the `strip` family, `find`/`replace` arguments: fixed (`c22_str_code_points`).
+- `upper()`/`lower()`: fixed with tables generated from CPython (`c23_str_case_mapping`).
+- `print()` of containers printed an address: now refused; printing their repr is open.
 - `str.startswith` and the other missing string methods: list the gaps against
   the methods `supported_syntax.md` names.
 - Inheritance and `super()`: the validator accepts them, so either support or refuse them.
 - `sum()` over an expression (a call or a comprehension), not just a variable.
-- Dict iteration: H7 (`str` keys), H12 (insertion order), `for k in d`.
+- ~~Dict iteration: H7 (`str` keys), H12 (insertion order), `for k in d`.~~ Fixed (`c24_dict_insertion_order`).
+  Also fixed: `d[k] = v` kept the old value of an int key; adding a key during iteration now raises
+  `RuntimeError` (`c25_dict_changed_during_iteration`).
+- ~~Containers of `bool` print `1`/`0`.~~ Refused (`c53_bool_in_container`); support is in `TODO.md`.
+- Dict methods other than `keys`/`values`/`items`, `del d[k]`, and comprehensions over a dict are refused.
 - Type gaps: a call to a function not yet converted is typed `int`; `f([1, 2])` to `list[float]`;
   unannotated retyping keeps the first type.
 - Reassigning a list parameter emits `a = {0};`.
-- Names that collide with libc or runtime functions (`printf`, `strlen`, `print`).
-- Bare `raise` after a nested `try` re-raises the nested exception.
+- ~~Names that collide with libc or runtime functions.~~ Renamed when bound (`c58_library_names`).
+- ~~Bare `raise` after a nested `try` re-raises the nested exception.~~ Fixed (`c57`).
 - `**=` is not translated.
+- ~~`math` functions are raw C calls.~~ Fixed: 38 functions and 5 constants; other names are refused (`c50`-`c52`).
 - String temporaries leak (`cstr_from`, f-string results, `multigen_pyformat_str`).
-- `sum` of an empty `list[float]` prints `0.0`; Python prints `0`.
-- `set[float]` may hold both `0.0` and `-0.0`.
-- `str(float)` and f-string floats use the native C format.
+- ~~`sum` of an empty `list[float]` prints `0.0`.~~ Stops instead (`c55`); non-empty sums now match (`c54`).
+- ~~`set[float]` may hold both `0.0` and `-0.0`.~~ Fixed for sets and dict keys (`c28_float_zero_keys`).
+- ~~`str(float)` and f-string floats use the native C format.~~ Already Python repr (`c56_float_repr`).
 - `KNOWN_FAILURES`: `containers.py` (non-range `for` iterable),
   `comprehension_filters.py` (non-range dict comprehension).
-- The 17 `REFUSED` probes in `test_c_differential_probes.py`: decide, for each, whether
-  refusal is the final answer or a gap. Move refusals from generation into the `c` profile
-  so `multigen check` reports them (criterion 1).
+- ~~The 20 `REFUSED` probes: final answer or gap?~~ Decided below (2026-12-18).
+  `multigen check --profile c` runs the converter and reports its first refusal with a line
+  (`test_c_probe_is_reported_by_check`).
+
+## Refused probes
+
+Final refusals satisfy criterion 1. Gaps stay refused until fixed and count under criteria 3 and 5.
+
+| Decision | Probe | Reason |
+|-|-|-|
+| Final | `c07` `with` on a non-`open` object | Custom context managers are out of scope |
+| Final | `c09` `min(1, 2.5)` | The result's type depends on its value |
+| Final | `c13` field assigned two types | Dynamic typing |
+| Final | `h02` variable re-annotated with another type | Dynamic typing |
+| Final | `c27` set loop that depends on order | Contract: `semantic-contracts.md` |
+| Final | `c41` int literal beyond 64 bits | Contract: `semantic-contracts.md` |
+| Final | `s06` binding `int`, `float`, `bool` | Would change what the type names mean |
+| Final | `c14` unannotated set literal | An annotation is the workaround |
+| ~~Gap~~ Fixed | `c04` `for`/`while` with `else` | `c61` |
+| ~~Gap~~ Fixed | `c05` `except (A, B)` | `c63`; permitted by the `c` profile only |
+| ~~Gap~~ Fixed | `c06` `try`/`else` | `c63`, `c64`; permitted by the `c` profile only |
+| ~~Gap~~ Fixed | `c12` `return` in `__init__` | `c62` |
+| ~~Gap~~ Fixed | `p5`, `h06` slice steps | `c67` |
+| Final | `s08` `divmod()` | Returns a tuple. `chr()` is fixed (`c65`, `c66`) |
+| ~~Gap~~ Fixed | `m03` `dict[str, float]` | `c59` |
+| Gap | `h01` container first bound inside a block | Hoisting |
+| Gap | `h11` method grows a list parameter | Pass by pointer, as free functions do |
+| Gap | `c53` bool in a container | `TODO.md` |
+| Final | `c73` module-level statement other than a constant | It ran at import; move it into a function |
+| Gap | `c74` set operators | `TODO.md` |
+| Final | `c75` `and`/`or` over operands of different types | The result's type depends on its value |
+| Gap | `c93` method call on a list element | `TODO.md` |
+| Final | `c94`, `c95` `TypeVar` | Refused for every backend; use concrete types |
+| Final | `c96`-`c99` forms the row notes exclude | Two `for` clauses, `with` without `as` or with two managers, `!r` |

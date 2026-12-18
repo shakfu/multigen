@@ -186,9 +186,11 @@ class TestBackendProfiles:
 class TestMeasurementDistinguishesSilence:
     """A refusal and a silent drop are different outcomes."""
 
-    def test_enums_are_dropped_not_refused_by_c(self):
-        """The dangerous case: output produced with the members removed."""
-        assert load_matrix()["c"]["enums"]["emit"] == DROPS
+    def test_enums_are_dropped_by_cpp_and_refused_by_c(self):
+        """The dangerous case is output produced with the members removed."""
+        matrix = load_matrix()
+        assert matrix["cpp"]["enums"]["emit"] == DROPS
+        assert matrix["c"]["enums"]["emit"] == REFUSES
 
     def test_llvm_refuses_f_strings_rather_than_returning_null(self):
         """It used to compile f"..." to `ret i8* null`."""

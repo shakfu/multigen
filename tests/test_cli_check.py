@@ -89,3 +89,26 @@ class TestCheckProfiles:
         payload = json.loads(result.stdout)
         assert result.returncode == 1
         assert payload["files"][0]["error"] == "file not found"
+
+
+class TestCheckCConverterRefusals:
+    """--profile c reports what the C converter refuses, so check and generation agree."""
+
+    def test_converter_refusal_fails_with_a_located_diagnostic(self, tmp_path):
+        source = tmp_path / "flags.py"
+        source.write_text("def f() -> int:\n    xs: list[int] = []\n    xs.append(3 > 2)\n    return len(xs)\n")
+        result = _run("--profile", "c", "--format", "json", str(source))
+        assert result.returncode == 1
+        (diagnostic,) = [d for d in json.loads(result.stdout)["files"][0]["diagnostics"] if d["severity"] == "error"]
+        assert "containers of bool are not supported" in diagnostic["message"]
+        assert diagnostic["span"]["line"] == 3
+
+    def test_portable_profile_does_not_run_the_c_converter(self, tmp_path):
+        source = tmp_path / "flags.py"
+        source.write_text("def f() -> int:\n    xs: list[int] = []\n    xs.append(3 > 2)\n    return len(xs)\n")
+        assert _run(str(source)).returncode == 0
+
+    def test_convertible_program_passes(self, tmp_path):
+        source = tmp_path / "good.py"
+        source.write_text("def add(x: int, y: int) -> int:\n    return x + y\n")
+        assert _run("--profile", "c", str(source)).returncode == 0

@@ -66,17 +66,13 @@ def generate_markdown_report(json_file: Path, output_file: Path) -> None:
 
     for backend in sorted(summary["by_backend"].keys()):
         stats = summary["by_backend"][backend]
-        success_rate = (
-            f"{stats['successful']}/{stats['total']} ({stats['successful'] * 100 // stats['total']}%)"
-        )
+        success_rate = f"{stats['successful']}/{stats['total']} ({stats['successful'] * 100 // stats['total']}%)"
         compile_time = format_time(stats["avg_compilation_time"])
         run_time = format_time(stats["avg_execution_time"])
         binary_size = format_size(stats["avg_binary_size"])
         loc = f"{int(stats['avg_lines_of_code'])}"
 
-        lines.append(
-            f"| {backend} | {success_rate} | {compile_time} | {run_time} | {binary_size} | {loc} |"
-        )
+        lines.append(f"| {backend} | {success_rate} | {compile_time} | {run_time} | {binary_size} | {loc} |")
 
     lines.extend(["", "## Detailed Results", ""])
 
@@ -97,9 +93,7 @@ def generate_markdown_report(json_file: Path, output_file: Path) -> None:
             status = "✅" if result["success"] else "❌"
             compile_time = format_time(result["compilation_time"])
             run_time = format_time(result["execution_time"]) if result["success"] else "-"
-            binary_size = (
-                format_size(result["binary_size"]) if result["binary_size"] > 0 else "-"
-            )
+            binary_size = format_size(result["binary_size"]) if result["binary_size"] > 0 else "-"
             loc = str(result["lines_of_code"]) if result["lines_of_code"] > 0 else "-"
             output = result["output"][:20] if result["output"] else (result["error"][:20] if result["error"] else "-")
 
@@ -122,14 +116,10 @@ def generate_markdown_report(json_file: Path, output_file: Path) -> None:
             ]
         )
         for i, result in enumerate(fastest, 1):
-            lines.append(
-                f"| {i} | {result['backend']} | {result['name']} | {format_time(result['execution_time'])} |"
-            )
+            lines.append(f"| {i} | {result['backend']} | {result['name']} | {format_time(result['execution_time'])} |")
 
         lines.extend(["", "### Fastest Compilation Time", ""])
-        fastest_compile = sorted(
-            successful_results, key=lambda x: x["compilation_time"]
-        )[:10]
+        fastest_compile = sorted(successful_results, key=lambda x: x["compilation_time"])[:10]
         lines.extend(
             [
                 "| Rank | Backend | Benchmark | Time |",
@@ -154,9 +144,7 @@ def generate_markdown_report(json_file: Path, output_file: Path) -> None:
                 ]
             )
             for i, result in enumerate(smallest_binary, 1):
-                lines.append(
-                    f"| {i} | {result['backend']} | {result['name']} | {format_size(result['binary_size'])} |"
-                )
+                lines.append(f"| {i} | {result['backend']} | {result['name']} | {format_size(result['binary_size'])} |")
 
         lines.extend(["", "### Most Compact Code (LOC)", ""])
         smallest_loc = sorted(
@@ -171,9 +159,7 @@ def generate_markdown_report(json_file: Path, output_file: Path) -> None:
                 ]
             )
             for i, result in enumerate(smallest_loc, 1):
-                lines.append(
-                    f"| {i} | {result['backend']} | {result['name']} | {result['lines_of_code']} |"
-                )
+                lines.append(f"| {i} | {result['backend']} | {result['name']} | {result['lines_of_code']} |")
 
     # Failed runs
     failed_results = [r for r in results if not r["success"]]
@@ -200,9 +186,7 @@ def generate_markdown_report(json_file: Path, output_file: Path) -> None:
 
 def main():
     """Main entry point."""
-    parser = argparse.ArgumentParser(
-        description="Generate Markdown report from benchmark results"
-    )
+    parser = argparse.ArgumentParser(description="Generate Markdown report from benchmark results")
     parser.add_argument(
         "json_file",
         type=str,

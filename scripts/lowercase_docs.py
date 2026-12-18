@@ -153,9 +153,7 @@ def main() -> int:
 
     # Perform rename
     files_renamed, dirs_renamed, duplicates_removed = rename_to_lowercase(
-        docs_dir,
-        dry_run=args.dry_run,
-        verbose=args.verbose
+        docs_dir, dry_run=args.dry_run, verbose=args.verbose
     )
 
     # Summary

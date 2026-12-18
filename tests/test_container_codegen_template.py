@@ -1,5 +1,7 @@
 """Tests for template-based container code generation."""
 
+import pytest
+
 from multigen.backends.c.container_codegen import ContainerCodeGenerator
 
 
@@ -170,6 +172,49 @@ class TestTemplateVsHardcoded:
         assert "map_str_int_insert" in template_code
         assert "map_str_int_get" in template_code
 
-        # Hardcoded uses str_int_map naming (different convention)
-        assert "str_int_map_insert" in hardcoded_code
-        assert "str_int_map_get" in hardcoded_code
+        # Hardcoded instantiates the runtime template under the str_int_map naming (different convention).
+        assert "#define MGEN_STR_MAP_T multigen_str_int_map" in hardcoded_code
+        _assert_compiles(
+            hardcoded_code,
+            'multigen_str_int_map_t* m = multigen_str_int_map_new(); multigen_str_int_map_insert(m, "a", 1);'
+            ' return (int)*multigen_str_int_map_get(m, "a") - 1;',
+        )
+
+
+def _assert_compiles(code: str, main_body: str) -> None:
+    """Compile generated container code with a main that uses it, and run it: exit status 0."""
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if compiler is None:
+        pytest.skip("no C compiler")
+    runtime = Path(__file__).parents[1] / "src/multigen/backends/c/runtime"
+    # Generated programs emit these includes themselves; generated container code omits them.
+    includes = [
+        "#include <stdbool.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        '#include "multigen_error_handling.h"',
+    ]
+    source = "\n".join([*includes, code, f"int main(void) {{ {main_body} }}"])
+    with tempfile.TemporaryDirectory() as tmp:
+        path, exe = Path(tmp) / "t.c", Path(tmp) / "t"
+        path.write_text(source)
+        build = subprocess.run(
+            [
+                compiler,
+                "-std=c11",
+                f"-I{runtime}",
+                str(path),
+                str(runtime / "multigen_error_handling.c"),
+                "-o",
+                str(exe),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert build.returncode == 0, build.stderr
+        assert subprocess.run([str(exe)]).returncode == 0

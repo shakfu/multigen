@@ -247,7 +247,7 @@ def test_find_error() -> int:
     text: str = "hello"
     return text.find()
 """
-        with pytest.raises(UnsupportedFeatureError, match="str.find\\(\\) requires exactly one argument"):
+        with pytest.raises(UnsupportedFeatureError, match="str.find\\(\\) takes one to three arguments"):
             self.converter.convert_code(python_code)
 
     def test_replace_wrong_arguments_error(self):
@@ -257,7 +257,7 @@ def test_replace_error() -> str:
     text: str = "hello"
     return text.replace("l")
 """
-        with pytest.raises(UnsupportedFeatureError, match="str.replace\\(\\) requires exactly two arguments"):
+        with pytest.raises(UnsupportedFeatureError, match="str.replace\\(\\) takes two or three arguments"):
             self.converter.convert_code(python_code)
 
     def test_strip_too_many_arguments_error(self):

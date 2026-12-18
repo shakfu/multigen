@@ -56,6 +56,7 @@ dev = [
     "twine>=6.2.0",
     "llvmlite>=0.43.0; python_version < '3.14'",
     "z3-solver>=4.15.3.0",
+    "pytest-timeout>=2.4.0",
 ]
 extra = [
     "z3-solver>=4.15.3.0",
@@ -77,6 +78,8 @@ multigen = "multigen.cli.main:main"
 [tool.pytest.ini_options]
 minversion = "7.0"
 addopts = "-ra -q --strict-markers --strict-config"
+# A test that hangs (such as a compiled program waiting forever) fails with a traceback instead of blocking the run.
+timeout = 300
 testpaths = ["tests"]
 # Ignore translation/ - contains Python source files for MultiGen translation, not pytest tests
 norecursedirs = ["tests/translation"]

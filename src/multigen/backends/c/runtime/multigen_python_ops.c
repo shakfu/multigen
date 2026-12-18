@@ -155,6 +155,9 @@ int multigen_bool_cstring(const char* str) {
  * Python abs() function implementations
  */
 long long multigen_abs_int(long long value) {
+    if (value == LLONG_MIN) {
+        mgen_overflow("int result of abs() needs more than 64 bits");
+    }
     return value < 0 ? -value : value;
 }
 
@@ -162,17 +165,41 @@ double multigen_abs_float(double value) {
     return fabs(value);
 }
 
+/* A whole double as a 64-bit int. Python raises ValueError on NaN and OverflowError on infinity. */
+static long long whole_double_to_int(double x) {
+    if (isnan(x)) {
+        mgen_throw(MGEN_ERROR_VALUE, "cannot convert float NaN to integer");
+    }
+    if (isinf(x)) {
+        mgen_overflow("cannot convert float infinity to integer");
+    }
+    if (x < -9223372036854775808.0 || x >= 9223372036854775808.0) {
+        mgen_overflow("int result of a float conversion needs more than 64 bits");
+    }
+    return (long long)x;
+}
+
+double multigen_pow_float(double base, double exp) {
+    if (base == 0.0 && exp < 0.0 && isfinite(exp)) {
+        mgen_throw(MGEN_ZERO_DIVISION_ERROR, "0.0 cannot be raised to a negative power");
+    }
+    if (base < 0.0 && isfinite(base) && isfinite(exp) && exp != floor(exp)) {
+        mgen_unsupported("a negative float to a non-integer power is complex, which is not supported");
+    }
+    double result = pow(base, exp);
+    if (isinf(result) && isfinite(base) && isfinite(exp)) {
+        mgen_overflow("(34, 'Result too large')");
+    }
+    return result;
+}
+
 long long multigen_round(double x) {
-    if (!isfinite(x)) {
-        mgen_throw(MGEN_ERROR_VALUE, isnan(x) ? "cannot convert float NaN to integer"
-                                              : "cannot convert float infinity to integer");
-    }
     // The default rounding mode is round-half-to-even, as Python's round() is.
-    double rounded = nearbyint(x);
-    if (rounded < -9223372036854775808.0 || rounded >= 9223372036854775808.0) {
-        mgen_throw(MGEN_ERROR_VALUE, "round() result does not fit in 64 bits");
-    }
-    return (long long)rounded;
+    return whole_double_to_int(nearbyint(x));
+}
+
+long long multigen_float_to_int(double x) {
+    return whole_double_to_int(trunc(x));
 }
 
 long long multigen_ord_str(const char* s) {
@@ -193,6 +220,69 @@ long long multigen_ord_str(const char* s) {
         mgen_throw(MGEN_ERROR_TYPE, "ord() expected a character");
     }
     return code;
+}
+
+long long multigen_slice_adjust(long long length, bool has_start, long long start, bool has_stop, long long stop,
+                                long long step, long long* first) {
+    // CPython's PySlice_Unpack and PySlice_AdjustIndices.
+    if (step == 0) {
+        mgen_throw(MGEN_ERROR_VALUE, "slice step cannot be zero");
+    }
+    if (step < -LLONG_MAX) {
+        step = -LLONG_MAX;  // So that -step cannot overflow.
+    }
+    if (!has_start) {
+        start = step < 0 ? LLONG_MAX : 0;
+    }
+    if (!has_stop) {
+        stop = step < 0 ? LLONG_MIN : LLONG_MAX;
+    }
+    if (start < 0) {
+        start = start + length < 0 ? (step < 0 ? -1 : 0) : start + length;
+    } else if (start >= length) {
+        start = step < 0 ? length - 1 : length;
+    }
+    if (stop < 0) {
+        stop = stop + length < 0 ? (step < 0 ? -1 : 0) : stop + length;
+    } else if (stop >= length) {
+        stop = step < 0 ? length - 1 : length;
+    }
+    *first = start;
+    if (step < 0) {
+        return stop < start ? (start - stop - 1) / -step + 1 : 0;
+    }
+    return start < stop ? (stop - start - 1) / step + 1 : 0;
+}
+
+char* multigen_chr(long long code) {
+    if (code < 0 || code > 0x10FFFF) {
+        mgen_throw(MGEN_ERROR_VALUE, "chr() arg not in range(0x110000)");
+    }
+    if (code >= 0xD800 && code <= 0xDFFF) {
+        mgen_unsupported("chr() of a surrogate has no UTF-8 encoding");
+    }
+    char* out = malloc(5);
+    if (!out) {
+        abort();
+    }
+    unsigned char* p = (unsigned char*)out;
+    if (code < 0x80) {
+        *p++ = (unsigned char)code;
+    } else if (code < 0x800) {
+        *p++ = (unsigned char)(0xC0 | (code >> 6));
+        *p++ = (unsigned char)(0x80 | (code & 0x3F));
+    } else if (code < 0x10000) {
+        *p++ = (unsigned char)(0xE0 | (code >> 12));
+        *p++ = (unsigned char)(0x80 | ((code >> 6) & 0x3F));
+        *p++ = (unsigned char)(0x80 | (code & 0x3F));
+    } else {
+        *p++ = (unsigned char)(0xF0 | (code >> 18));
+        *p++ = (unsigned char)(0x80 | ((code >> 12) & 0x3F));
+        *p++ = (unsigned char)(0x80 | ((code >> 6) & 0x3F));
+        *p++ = (unsigned char)(0x80 | (code & 0x3F));
+    }
+    *p = '\0';
+    return out;
 }
 
 int multigen_qsort_cmp_int(const void* a, const void* b) {
@@ -277,22 +367,25 @@ long long multigen_sum_int_array(const long long* arr, size_t size) {
     long long sum = 0;
     for (size_t i = 0; i < size; i++) {
         // Check for overflow
-        if ((sum > 0 && arr[i] > LLONG_MAX - sum) ||
-            (sum < 0 && arr[i] < LLONG_MIN - sum)) {
-            multigen_raise_exception(MGEN_ERROR_VALUE, "Integer overflow in sum()");
-            return 0;
-        }
-        sum += arr[i];
+        sum = multigen_add_int(sum, arr[i]);
     }
     return sum;
 }
 
+/* CPython 3.12+ sums floats with Neumaier compensation: sum([0.1] * 10) is 1.0, not 0.9999999999999999. */
 double multigen_sum_float_array(const double* arr, size_t size) {
-    if (!arr) return 0.0;
-
-    double sum = 0.0;
+    if (size == 0) {
+        mgen_unsupported("sum() of an empty list[float] is the int 0, which this float expression cannot hold");
+    }
+    double sum = 0.0, c = 0.0;
     for (size_t i = 0; i < size; i++) {
-        sum += arr[i];
+        double t = sum + arr[i];
+        c += fabs(sum) >= fabs(arr[i]) ? (sum - t) + arr[i] : (arr[i] - t) + sum;
+        sum = t;
+    }
+    /* As CPython: keep the sign of a negative result, and an infinite sum from turning NaN. */
+    if (c != 0.0 && isfinite(c)) {
+        sum += c;
     }
     return sum;
 }
@@ -373,18 +466,10 @@ char multigen_upper_char(char c) {
 }
 
 /**
- * Python ord() and chr()
+ * Python ord() of one byte
  */
 int multigen_ord(char c) {
     return (int)(unsigned char)c;
-}
-
-char multigen_chr(int code) {
-    if (code < 0 || code > 255) {
-        multigen_raise_exception(MGEN_ERROR_VALUE, "chr() arg not in range(256)");
-        return '\0';
-    }
-    return (char)code;
 }
 
 /**
