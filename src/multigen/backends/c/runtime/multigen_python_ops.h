@@ -195,6 +195,17 @@ static inline double multigen_mod_float(double a, double b) {
 char* multigen_float_repr(double x, char* buf);
 
 /**
+ * Python format(value, spec) for a spec the converter has already parsed.
+ * fill/align/width: padding ('=' pads after the sign). precision: -1 if absent.
+ * type: one of "dxXob" for ints, "feE%" for floats, or 0 for none.
+ * Numbers are written into buf (cap bytes, sized by the converter); strings are returned in new heap memory.
+ */
+char* multigen_pyformat_int(long long v, char fill, char align, int width, char type, char* buf, size_t cap);
+char* multigen_pyformat_float(double v, char fill, char align, int width, int precision, char type, char* buf,
+                            size_t cap);
+char* multigen_pyformat_str(const char* s, char fill, char align, int width, int precision);
+
+/**
  * Python min() and max() for arrays
  */
 long long multigen_min_int_array(const long long* arr, size_t size);

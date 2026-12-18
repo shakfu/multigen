@@ -28,6 +28,109 @@ char* multigen_float_repr(double x, char* buf) {
     return buf;
 }
 
+// Code points in UTF-8 text: Python measures width and precision in them, not bytes.
+static size_t utf8_len(const char* s, size_t n) {
+    size_t count = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (((unsigned char)s[i] & 0xC0) != 0x80) count++;
+    }
+    return count;
+}
+
+// buf holds body_bytes of formatted magnitude. Pad it in place to width code points, adding sign.
+static char* format_pad(int negative, char* buf, size_t body_bytes, char fill, char align, int width, size_t cap) {
+    size_t sign = negative ? 1 : 0;
+    size_t len = sign + utf8_len(buf, body_bytes);
+    size_t pad = width > 0 && (size_t)width > len ? (size_t)width - len : 0;
+    size_t left = align == '<' ? 0 : align == '^' ? pad / 2 : pad;
+    size_t right = pad - left;
+    if (sign + body_bytes + pad + 1 > cap) {
+        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "Formatted value exceeds its buffer");
+        buf[0] = '\0';
+        return buf;
+    }
+    memmove(buf + sign + left, buf, body_bytes);
+    if (align == '=') {
+        if (negative) buf[0] = '-';
+        memset(buf + sign, fill, left);
+    } else {
+        memset(buf, fill, left);
+        if (negative) buf[left] = '-';
+    }
+    memset(buf + sign + left + body_bytes, fill, right);
+    buf[sign + left + body_bytes + right] = '\0';
+    return buf;
+}
+
+char* multigen_pyformat_int(long long v, char fill, char align, int width, char type, char* buf, size_t cap) {
+    // Negate in unsigned arithmetic so LLONG_MIN has a magnitude.
+    unsigned long long mag = v < 0 ? 0ULL - (unsigned long long)v : (unsigned long long)v;
+    if (cap < 72) {
+        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "Formatted value exceeds its buffer");
+        buf[0] = '\0';
+        return buf;
+    }
+    size_t n = 0;
+    if (type == 'b') {
+        do {
+            buf[n++] = (char)('0' + (mag & 1));
+            mag >>= 1;
+        } while (mag);
+        for (size_t i = 0; i < n / 2; i++) {
+            char t = buf[i];
+            buf[i] = buf[n - 1 - i];
+            buf[n - 1 - i] = t;
+        }
+    } else {
+        const char* fmt = type == 'x' ? "%llx" : type == 'X' ? "%llX" : type == 'o' ? "%llo" : "%llu";
+        n = (size_t)snprintf(buf, cap, fmt, mag);
+    }
+    return format_pad(v < 0, buf, n, fill, align, width, cap);
+}
+
+char* multigen_pyformat_float(double v, char fill, char align, int width, int precision, char type, char* buf,
+                            size_t cap) {
+    // Format the magnitude, then add the sign while padding. signbit keeps -0.0 negative, as Python does.
+    double mag = fabs(v);
+    int p = precision < 0 ? 6 : precision;
+    int n;
+    if (type == 0) {
+        n = cap >= 32 ? (int)strlen(multigen_float_repr(mag, buf)) : -1;
+    } else if (type == '%') {
+        n = snprintf(buf, cap, "%.*f", p, mag * 100.0);
+        if (n >= 0 && (size_t)n + 1 < cap) buf[n++] = '%', buf[n] = '\0';
+        else n = -1;
+    } else {
+        n = snprintf(buf, cap, type == 'e' ? "%.*e" : type == 'E' ? "%.*E" : "%.*f", p, mag);
+    }
+    if (n < 0 || (size_t)n >= cap) {
+        MGEN_SET_ERROR(MGEN_ERROR_VALUE, "Formatted value exceeds its buffer");
+        buf[0] = '\0';
+        return buf;
+    }
+    return format_pad(signbit(v) && !isnan(v), buf, (size_t)n, fill, align, width, cap);
+}
+
+char* multigen_pyformat_str(const char* s, char fill, char align, int width, int precision) {
+    size_t n = strlen(s);
+    if (precision >= 0) {
+        // Truncate to precision code points.
+        size_t seen = 0, i = 0;
+        for (; i < n; i++) {
+            if (((unsigned char)s[i] & 0xC0) != 0x80 && seen++ == (size_t)precision) break;
+        }
+        n = i;
+    }
+    size_t cap = n + (width > 0 ? (size_t)width : 0) + 1;
+    char* buf = malloc(cap);
+    if (!buf) {
+        MGEN_SET_ERROR(MGEN_ERROR_MEMORY, "Failed to allocate formatted string");
+        return "";
+    }
+    memcpy(buf, s, n);
+    return format_pad(0, buf, n, fill, align, width, cap);
+}
+
 /**
  * Python bool() function implementations
  */

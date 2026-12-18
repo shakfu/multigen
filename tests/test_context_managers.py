@@ -9,6 +9,8 @@ Tests context manager conversion across all backends:
 - OCaml: Fun.protect pattern
 """
 
+import re
+
 import pytest
 
 from multigen.backends.c.converter import MultiGenPythonToCConverter
@@ -141,6 +143,26 @@ def write_file(path: str) -> None:
 """
         c = self.converter.convert_code(code)
         assert '"w"' in c
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            ('with open(p, "w") as f:\n        s: str = f.read()', "opened for writing"),
+            ("with open(p) as f:\n        f.write('x')", "opened for reading"),
+            ('with open(p, "r+") as f:\n        s: str = f.read()', "mode 'r+' is not supported"),
+            ('with open(p, "rb") as f:\n        s: str = f.read()', "mode 'rb' is not supported"),
+            ("with open(p, m) as f:\n        s: str = f.read()", "mode must be a string literal"),
+            ('with open(p, newline="") as f:\n        s: str = f.read()', "newline= is not supported"),
+            ("with open(p) as f:\n        s: str = f.read(3)", "with a size is not supported"),
+            ("with open(p) as f:\n        n: int = len(f.readlines())", "readlines() is not supported"),
+            ("with open(p) as f:\n        s: str = f.read()\n    t: str = f.read()", "after its with block"),
+        ],
+    )
+    def test_refused_file_forms(self, body: str, message: str) -> None:
+        """Forms whose Python behaviour the C lowering does not reproduce are refused."""
+        code = f"def g(p: str, m: str) -> None:\n    {body}\n"
+        with pytest.raises(UnsupportedFeatureError, match=re.escape(message)):
+            self.converter.convert_code(code)
 
 
 class TestRustContextManagers:

@@ -482,14 +482,20 @@ class TestFStringFormatSpecC:
         self.converter = MultiGenPythonToCConverter()
 
     def test_float_precision(self) -> None:
-        """C should use printf-style format directly."""
+        """C passes the parsed spec (precision 2, type f) to the runtime formatter."""
         result = self.converter.convert_code(FSTRING_FORMAT_FLOAT)
-        assert "%.2f" in result
+        assert "multigen_pyformat_float((double)(x), ' ', '>', 0, 2, 'f'," in result
 
     def test_hex_format(self) -> None:
-        """C should use %x format."""
+        """C formats hex at 64 bits with Python's sign, not printf's 32-bit %x."""
         result = self.converter.convert_code(FSTRING_FORMAT_HEX)
-        assert "%x" in result
+        assert "multigen_pyformat_int((long long)(n), ' ', '>', 0, 'x'," in result
+        assert "%x" not in result
+
+    def test_invalid_spec_refused(self) -> None:
+        """A spec CPython rejects for the type is refused, not mistranslated."""
+        with pytest.raises(UnsupportedFeatureError, match="invalid for int"):
+            self.converter.convert_code('def f(n: int) -> str:\n    return f"{n:.2d}"\n')
 
 
 # =============================================================================

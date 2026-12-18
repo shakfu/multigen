@@ -383,3 +383,61 @@ multigen_error_t multigen_with_file(const char* filename, const char* mode,
     multigen_error_t close_result = multigen_close(file);
     return (result != MGEN_OK) ? result : close_result;
 }
+
+static void raise_io_error(void) {
+    int err = errno ? errno : EIO;
+    MGEN_RAISE(multigen_errno_to_error(err), strerror(err));
+}
+
+long long multigen_file_write(FILE* f, const char* s) {
+    if (fputs(s, f) == EOF) raise_io_error();
+    long long count = 0;
+    for (const char* p = s; *p; p++) {
+        if (((unsigned char)*p & 0xC0) != 0x80) count++;
+    }
+    return count;
+}
+
+// Read to EOF, or through the first line ending when one_line is set.
+static char* read_text(FILE* f, int one_line) {
+    size_t cap = 256, n = 0;
+    char* buf = malloc(cap);
+    if (!buf) MGEN_RAISE(MGEN_ERROR_MEMORY, "Failed to allocate read buffer");
+    int c;
+    while ((c = getc(f)) != EOF) {
+        if (c == '\r') {
+            int next = getc(f);
+            if (next != '\n' && next != EOF) ungetc(next, f);
+            c = '\n';
+        }
+        if (n + 1 >= cap) {
+            char* grown = realloc(buf, cap *= 2);
+            if (!grown) {
+                free(buf);
+                MGEN_RAISE(MGEN_ERROR_MEMORY, "Failed to grow read buffer");
+            }
+            buf = grown;
+        }
+        buf[n++] = (char)c;
+        if (one_line && c == '\n') break;
+    }
+    if (ferror(f)) {
+        free(buf);
+        raise_io_error();
+    }
+    buf[n] = '\0';
+    return buf;
+}
+
+char* multigen_file_read(FILE* f) {
+    return read_text(f, 0);
+}
+
+char* multigen_file_readline(FILE* f) {
+    return read_text(f, 1);
+}
+
+void multigen_file_close(FILE* f) {
+    // Python reports a failed final flush from close().
+    if (fclose(f) != 0) raise_io_error();
+}

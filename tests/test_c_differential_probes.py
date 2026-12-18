@@ -69,7 +69,11 @@ def test_c_probe_matches_cpython(program: Path, tmp_path: Path) -> None:
 
     if not toolchain_available("c"):
         pytest.skip("gcc not installed")
-    expected = subprocess.run([sys.executable, str(program)], capture_output=True, text=True, timeout=30)
+    # Each run gets its own empty directory, so files a probe writes neither litter the repo nor leak between runs.
+    py_dir, c_dir = tmp_path / "py", tmp_path / "c"
+    py_dir.mkdir()
+    c_dir.mkdir()
+    expected = subprocess.run([sys.executable, str(program)], capture_output=True, text=True, timeout=30, cwd=py_dir)
 
     result = MultiGenPipeline(config=PipelineConfig(target_language="c", build_mode=BuildMode.DIRECT)).convert(
         program, output_path=tmp_path
@@ -80,7 +84,7 @@ def test_c_probe_matches_cpython(program: Path, tmp_path: Path) -> None:
 
     # C1 hangs, so the timeout is short and expiry is a failure.
     try:
-        proc = subprocess.run([str(executable)], capture_output=True, text=True, timeout=5, cwd=tmp_path)
+        proc = subprocess.run([str(executable)], capture_output=True, text=True, timeout=5, cwd=c_dir)
     except subprocess.TimeoutExpired:
         pytest.fail("executable timed out")
     assert proc.stdout == expected.stdout, proc.stderr

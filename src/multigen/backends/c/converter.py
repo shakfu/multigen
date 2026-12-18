@@ -31,7 +31,6 @@ from ..converter_utils import (
     escape_string_for_c_family,
     extract_format_spec,
     find_in_place_mutated_params,
-    format_spec_to_printf,
     get_augmented_assignment_operator,
     get_standard_binary_operator,
     get_standard_comparison_operator,
@@ -81,7 +80,21 @@ def _names_assigned_in_try(function: ast.FunctionDef) -> set[str]:
     return names
 
 
-_ELEMENT_OF_CONTAINER = {"vec_int": "int", "vec_double": "double", "set_int": "int", "set_double": "double"}
+_ELEMENT_OF_CONTAINER = {
+    "vec_int": "int",
+    "vec_double": "double",
+    "vec_cstr": "char*",
+    "set_int": "int",
+    "set_double": "double",
+    "set_str": "char*",
+}
+# Containers whose elements are STC cstr: elements are read as their char*.
+_CSTR_CONTAINERS = frozenset({"vec_cstr", "set_str"})
+
+
+def _element_read(container_type: str, ref: str) -> str:
+    """Read the element a container ref points to; a cstr element is read as its char*."""
+    return f"(char*)cstr_str({ref})" if container_type in _CSTR_CONTAINERS else f"*{ref}"
 
 
 def _subscript_type(container_type: str) -> str | None:
@@ -294,7 +307,10 @@ class MultiGenPythonToCConverter:
         self.variable_context: dict[str, str] = {}  # var_name -> c_type
         self.defined_structs: dict[str, dict[str, Any]] = {}
         self.iterator_variables: dict[str, str] = {}
-        self._try_frames = 0  # MGEN_TRY frames active at the statement being converted
+        # Cleanup a `return` must run, innermost last: MGEN_TRY frame pops and file closes.
+        self._unwind: list[str] = []
+        self._open_files: dict[str, str] = {}  # with-bound handle name -> mode
+        self._closed_files: set[str] = set()  # handles whose with block has ended
         self.includes_needed: set[str] = set()
         self.use_runtime = True
 
@@ -624,6 +640,7 @@ class MultiGenPythonToCConverter:
                     '#include "multigen_memory_ops.h"',
                     # Always linked; string helpers are chosen during conversion, after includes are emitted.
                     '#include "multigen_string_ops.h"',
+                    '#include "multigen_file_ops.h"',
                 ]
             )
 
@@ -682,6 +699,9 @@ class MultiGenPythonToCConverter:
         declarations.append("")
 
         c_types_used = self._container_types_used()
+        if c_types_used & _CSTR_CONTAINERS:
+            # cstr's implementation, once for every container of strings.
+            declarations += ["#define i_implement", '#include "stc/cstr.h"', "#undef i_implement", ""]
 
         # Now generate STC declarations for all unique types
         # Sort to ensure vec_int comes before vec_vec_int
@@ -694,16 +714,6 @@ class MultiGenPythonToCConverter:
             if c_type.startswith("vec_"):
                 # Extract element type
                 element_type = c_type[4:]  # Remove "vec_"
-                # Special case: vec_cstr needs cstr.h for cstr_lit() macro
-                if element_type == "cstr":
-                    declarations.extend(
-                        [
-                            "#define i_implement",  # Enable cstr implementation
-                            '#include "stc/cstr.h"',
-                            "#undef i_implement",
-                            "",
-                        ]
-                    )
                 declarations.extend(
                     [
                         f"#define i_type {c_type}",
@@ -737,6 +747,9 @@ class MultiGenPythonToCConverter:
                                 "",
                             ]
                         )
+            elif c_type == "set_str":
+                # keypro: the set owns cstr keys and looks them up by const char*.
+                declarations += ["#define i_type set_str", "#define i_keypro cstr", '#include "stc/hset.h"', ""]
             elif c_type.startswith("set_"):
                 # Extract element type
                 element_type = c_type[4:]  # Remove "set_"
@@ -1028,8 +1041,8 @@ class MultiGenPythonToCConverter:
         0 = success, non-zero = failure.
         """
         writeback = " ".join(self._writeback)
-        # A leaked frame would send a later throw to this function's dead stack.
-        pops = " ".join(["mgen_try_pop();"] * self._try_frames)
+        # A leaked frame would send a later throw to this function's dead stack; an open file loses its buffer.
+        pops = " ".join(reversed(self._unwind))
         # Special case: main() should always return 0 for Unix compatibility
         if self.current_function == "main":
             # If returning a value from main, just return 0 instead
@@ -1320,7 +1333,7 @@ class MultiGenPythonToCConverter:
                     statements = [f"{c_type} {var_name} = {{0}};"]
                     for element in stmt.value.elts:
                         element_code = self._convert_expression(element)
-                        statements.append(f"{c_type}_insert(&{var_name}, {element_code});")
+                        statements.append(f"{self._set_add(c_type, var_name, element_code)};")
                     return "\n".join(statements)
 
                 else:
@@ -1968,6 +1981,9 @@ class MultiGenPythonToCConverter:
                 args_str = ", ".join(args)
                 return f"{method_name}({args_str})"
 
+        if isinstance(obj_expr, ast.Name) and obj_expr.id in self._open_files:
+            return self._convert_file_method(obj_expr.id, method_name, expr)
+
         # Convert the object and arguments
         obj = self._convert_expression(obj_expr)
         args = [self._convert_expression(arg) for arg in expr.args]
@@ -1982,7 +1998,7 @@ class MultiGenPythonToCConverter:
 
         # Check if this is a set method call
         if self._is_set_type(obj_expr):
-            return self._convert_set_method(obj, method_name, args, obj_expr)
+            return self._convert_set_method(obj, method_name, args, obj_expr, expr.args)
 
         # Try to determine the class type from the object
         # For now, we'll use a simple heuristic - look for known class names
@@ -1993,6 +2009,10 @@ class MultiGenPythonToCConverter:
             args_str = ", ".join([obj if is_pointer else f"&{obj}"] + args)
             return f"{class_name}_{method_name}({args_str})"
         else:
+            if isinstance(obj_expr, ast.Name) and obj_expr.id in self._closed_files:
+                raise UnsupportedFeatureError(
+                    f"'{obj_expr.id}.{method_name}()' is called after its with block closed it"
+                )
             # Fallback - assume it's a simple method call
             args_str = ", ".join(args)
             return f"{obj}_{method_name}({args_str})"
@@ -2004,6 +2024,19 @@ class MultiGenPythonToCConverter:
             return True
 
         if isinstance(expr, ast.JoinedStr):
+            return True
+        if (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Attribute)
+            and isinstance(expr.func.value, ast.Name)
+            and expr.func.value.id in self._open_files
+        ):
+            return expr.func.attr in ("read", "readline")
+        if (
+            isinstance(expr, ast.Subscript)
+            and isinstance(expr.value, ast.Name)
+            and self._local_type(expr.value.id) == "vec_cstr"
+        ):
             return True
         if isinstance(expr, ast.Subscript) and self._is_string_type(expr.value):
             return True
@@ -2177,7 +2210,14 @@ class MultiGenPythonToCConverter:
 
         return False
 
-    def _convert_set_method(self, obj: str, method_name: str, args: list[str], obj_expr: ast.expr) -> str:
+    @staticmethod
+    def _set_add(set_type: str, obj: str, value: str) -> str:
+        """Add to a set; set_str copies the char* into a cstr it owns."""
+        return f"{set_type}_{'emplace' if set_type == 'set_str' else 'insert'}(&{obj}, {value})"
+
+    def _convert_set_method(
+        self, obj: str, method_name: str, args: list[str], obj_expr: ast.expr, arg_nodes: list[ast.expr]
+    ) -> str:
         """Convert set method calls to STC hset operations."""
         # Get the variable name to determine the set type
         set_type = "set_int"  # Default
@@ -2196,19 +2236,18 @@ class MultiGenPythonToCConverter:
         if method_name == "add":
             if len(args) != 1:
                 raise UnsupportedFeatureError("set.add() requires exactly one argument")
-            # set_int_insert(&data, value)
-            return f"{set_type}_insert(&{obj}, {args[0]})"
+            return self._set_add(set_type, obj, args[0])
 
         elif method_name == "remove":
             if len(args) != 1:
                 raise UnsupportedFeatureError("set.remove() requires exactly one argument")
-            # set_int_erase(&data, value)
-            return f"{set_type}_erase(&{obj}, {args[0]})"
+            # Python raises KeyError for a missing element; erase returns the count removed.
+            missing = f'"{escape_string_for_c_family(ast.unparse(arg_nodes[0]))}"' if arg_nodes else '""'
+            return f"(({set_type}_erase(&{obj}, {args[0]}) == 0) ? (MGEN_RAISE(MGEN_ERROR_KEY, {missing}), 0) : 0)"
 
         elif method_name == "discard":
             if len(args) != 1:
                 raise UnsupportedFeatureError("set.discard() requires exactly one argument")
-            # Same as remove in STC (erase doesn't fail if not present)
             return f"{set_type}_erase(&{obj}, {args[0]})"
 
         elif method_name == "clear":
@@ -2649,13 +2688,9 @@ class MultiGenPythonToCConverter:
             # Set loop variable type BEFORE converting body (so it's available in body statements)
             if container_type and "multigen_string_array" in container_type:
                 self.variable_context[var_name] = "char*"
-            elif container_type and container_type.startswith("vec_"):
-                # Extract element type from vec_TYPE (e.g., vec_cstr -> cstr, vec_int -> int)
-                element_type = container_type[4:]  # Remove "vec_" prefix
-                self.variable_context[var_name] = element_type
-            elif container_type and container_type.startswith("set_"):
-                # Extract element type from set_TYPE (e.g., set_int -> int)
-                element_type = container_type[4:]  # Remove "set_" prefix
+            elif container_type and container_type.startswith(("vec_", "set_")):
+                # vec_int -> int; a cstr element is read as char*.
+                element_type = _ELEMENT_OF_CONTAINER.get(container_type, container_type[4:])
                 self.variable_context[var_name] = element_type
             else:
                 self.variable_context[var_name] = "int"  # Default
@@ -2677,20 +2712,20 @@ class MultiGenPythonToCConverter:
             elif container_type and container_type.startswith("set_"):
                 # STC set iteration using iterator (var_name already set above)
                 # Extract element type from set_TYPE (e.g., set_int -> int)
-                element_type = container_type[4:]  # Remove "set_" prefix
+                element_type = _ELEMENT_OF_CONTAINER.get(container_type, container_type[4:])
                 iter_var = self._generate_temp_var_name("set_iter")
                 result = f"{container_type}_iter {iter_var} = {container_type}_begin(&{container_name});\n"
                 result += f"for (; {iter_var}.ref; {container_type}_next(&{iter_var})) {{\n"
-                result += f"    {element_type} {var_name} = *{iter_var}.ref;\n"
+                result += f"    {element_type} {var_name} = {_element_read(container_type, f'{iter_var}.ref')};\n"
                 for line in body:
                     result += f"    {line}\n"
                 result += "}"
             elif container_type and container_type.startswith("vec_"):
                 # STC vector iteration (var_name already set above)
-                # Extract element type from vec_TYPE (e.g., vec_cstr -> cstr, vec_int -> int)
-                element_type = container_type[4:]  # Remove "vec_" prefix
+                element_type = _ELEMENT_OF_CONTAINER.get(container_type, container_type[4:])
+                element = _element_read(container_type, f"{container_type}_at(&{container_name}, {index_var})")
                 result = f"for (size_t {index_var} = 0; {index_var} < {container_type}_size(&{container_name}); {index_var}++) {{\n"
-                result += f"    {element_type} {var_name} = *{container_type}_at(&{container_name}, {index_var});\n"
+                result += f"    {element_type} {var_name} = {element};\n"
                 for line in body:
                     result += f"    {line}\n"
                 result += "}"
@@ -2872,12 +2907,12 @@ class MultiGenPythonToCConverter:
         lines.append("MGEN_TRY {")
 
         # Convert try body. A return in here leaves this frame; a handler runs without it.
-        self._try_frames += 1
+        self._unwind.append("mgen_try_pop();")
         for s in stmt.body:
             body_line = self._convert_statement(s)
             if body_line:
                 lines.append(f"    {body_line}")
-        self._try_frames -= 1
+        self._unwind.pop()
 
         # else clause: runs if no exception (appended to try body)
         if stmt.orelse:
@@ -2947,52 +2982,89 @@ class MultiGenPythonToCConverter:
         # Fallback for other raise patterns
         return 'MGEN_RAISE(MGEN_ERROR_GENERIC, "Unknown exception");'
 
+    # Text modes, mapped to fopen. '+' (read and write) and binary modes are refused.
+    _OPEN_MODES = {"r": "r", "w": "w", "a": "a", "x": "wx"}
+
     def _convert_with(self, stmt: ast.With) -> str:
-        """Convert Python with statement to C with explicit fopen/fclose.
-
-        Example:
-            with open("file.txt", "r") as f:
-                content = f.read()
-
-        Becomes:
-            FILE* f = fopen("file.txt", "r");
-            if (f != NULL) {
-                // body...
-                fclose(f);
-            }
-        """
+        """Convert `with open(...) as f` to fopen, closing the file on every exit as Python does."""
         if len(stmt.items) != 1:
             raise UnsupportedFeatureError("with statements with more than one item are not supported")
         item = stmt.items[0]
-        var_name = item.optional_vars.id if isinstance(item.optional_vars, ast.Name) else "f"
         context_expr = item.context_expr
-        is_open = (
+        if not (
             isinstance(context_expr, ast.Call)
             and isinstance(context_expr.func, ast.Name)
             and context_expr.func.id == "open"
-        )
-        if not is_open:
+        ):
             raise UnsupportedFeatureError("with is only supported for open()")
-        assert isinstance(context_expr, ast.Call)
-
-        lines = []
+        if not isinstance(item.optional_vars, ast.Name):
+            raise UnsupportedFeatureError("with open() must bind the file to a name")
+        var_name = item.optional_vars.id
+        mode = self._open_mode(context_expr)
         filename = self._convert_expression(context_expr.args[0])
-        mode = '"r"'
-        if len(context_expr.args) > 1:
-            mode = self._convert_expression(context_expr.args[1])
-        lines.append(f"FILE* {var_name} = fopen({filename}, {mode});")
+
+        lines = ["{", f'FILE* {var_name} = fopen({filename}, "{self._OPEN_MODES[mode]}");']
         # Python raises (FileNotFoundError, PermissionError, ...) where fopen returns NULL.
         lines.append(f"if ({var_name} == NULL) MGEN_RAISE(multigen_errno_to_error(errno), strerror(errno));")
-        lines.append(f"if ({var_name} != NULL) {{")
-
+        lines.append("MGEN_TRY {")
+        self._open_files[var_name] = mode
+        self._unwind += [f"multigen_file_close({var_name});", "mgen_try_pop();"]
         for s in stmt.body:
             converted = self._convert_statement(s)
-            lines.append(f"    {converted}")
-
-        lines.append(f"    fclose({var_name});")
+            if converted:
+                lines.append(f"    {converted}")
+        del self._unwind[-2:]
+        del self._open_files[var_name]
+        self._closed_files.add(var_name)
+        # An exception closes the file, then propagates. A close error there would mask it, so it is ignored.
+        lines.append(f"}} MGEN_CATCH_ALL {{\n    fclose({var_name});\n    mgen_rethrow();\n}} MGEN_END_TRY;")
+        lines.append(f"multigen_file_close({var_name});")
         lines.append("}")
-
         return "\n".join(lines)
+
+    def _open_mode(self, call: ast.Call) -> str:
+        """Return the open() mode as one of _OPEN_MODES, refusing what fopen cannot honour."""
+        mode_node: ast.expr | None = call.args[1] if len(call.args) > 1 else None
+        if len(call.args) not in (1, 2):
+            raise UnsupportedFeatureError("open() takes a file name and an optional mode")
+        for kw in call.keywords:
+            if kw.arg == "mode" and mode_node is None:
+                mode_node = kw.value
+            elif (
+                kw.arg == "encoding"
+                and isinstance(kw.value, ast.Constant)
+                and str(kw.value.value).lower().replace("_", "-") in ("utf-8", "utf8")
+            ):
+                continue  # Bytes pass through unchanged, so UTF-8 is what C reads and writes.
+            else:
+                raise UnsupportedFeatureError(f"open() argument {kw.arg}= is not supported")
+        if mode_node is None:
+            return "r"
+        if not (isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str)):
+            raise UnsupportedFeatureError("open() mode must be a string literal")
+        mode = mode_node.value.replace("t", "", 1)
+        if mode not in self._OPEN_MODES:
+            raise UnsupportedFeatureError(f"open() mode '{mode_node.value}' is not supported: use r, w, a or x")
+        return mode
+
+    def _convert_file_method(self, name: str, method: str, call: ast.Call) -> str:
+        """Convert a method call on a file opened by with."""
+        mode = self._open_files[name]
+        if call.keywords:
+            raise UnsupportedFeatureError(f"Keyword arguments to {name}.{method}() are not supported")
+        if method == "write":
+            if mode == "r":
+                raise UnsupportedFeatureError(f"{name}.write(): the file is opened for reading")
+            if len(call.args) != 1 or not self._is_string_type(call.args[0]):
+                raise UnsupportedFeatureError(f"{name}.write() takes one str argument")
+            return f"multigen_file_write({name}, {self._convert_expression(call.args[0])})"
+        if method in ("read", "readline"):
+            if mode != "r":
+                raise UnsupportedFeatureError(f"{name}.{method}(): the file is opened for writing")
+            if call.args:
+                raise UnsupportedFeatureError(f"{name}.{method}() with a size is not supported")
+            return f"multigen_file_{method}({name})"
+        raise UnsupportedFeatureError(f"File method {method}() is not supported")
 
     def _convert_attribute(self, expr: ast.Attribute) -> str:
         """Convert attribute access."""
@@ -3049,9 +3121,7 @@ class MultiGenPythonToCConverter:
                     return f"vec_vec_int_at(&{obj}, multigen_index({index}, vec_vec_int_size(&{obj})))"
                 # If it's an STC vector type, use vec_*_at() function
                 elif c_type.startswith("vec_"):
-                    # DEBUG
-                    # print(f"DEBUG SUBSCRIPT: var={var_name}, c_type={c_type}, generating *{c_type}_at")
-                    return f"*{c_type}_at(&{obj}, multigen_index({index}, {c_type}_size(&{obj})))"
+                    return _element_read(c_type, f"{c_type}_at(&{obj}, multigen_index({index}, {c_type}_size(&{obj})))")
                 # If it's a map type, use appropriate get function
                 elif c_type == "map_str_int":
                     # Vanilla C string map: returns int*, dereference it
@@ -3162,10 +3232,8 @@ class MultiGenPythonToCConverter:
                 expr_code = self._convert_expression(value.value)
                 spec = extract_format_spec(value)
                 if spec:
-                    # Use printf-style format spec directly
-                    printf_fmt = format_spec_to_printf(spec)
-                    format_parts.append(printf_fmt)
-                    args.append(expr_code)
+                    format_parts.append("%s")
+                    args.append(self._format_with_spec(expr_code, value.value, spec))
                 else:
                     # Expression - add placeholder
                     format_parts.append("%s")
@@ -3181,6 +3249,43 @@ class MultiGenPythonToCConverter:
             # Use multigen_sprintf_string helper (needs to be in runtime)
             args_str = ", ".join(args)
             return f'multigen_sprintf_string("{format_string}", {args_str})'
+
+    _FORMAT_SPEC = re.compile(r"(?P<align>[<>^])?(?P<zero>0)?(?P<width>\d+)?(?:\.(?P<prec>\d+))?(?P<type>[dfxXobeE%])?")
+
+    def _format_with_spec(self, expr_code: str, node: ast.expr, spec: str) -> str:
+        """Return a C expression for Python's format(value, spec)."""
+        sample: str | float | int
+        if self._is_string_type(node):
+            kind, sample = "str", ""
+        elif self._is_float_expr(node):
+            kind, sample = "float", 0.0
+        elif self._is_int_expr(node) or self._is_bool_expr(node):
+            # With a non-empty spec, bool formats as an int.
+            kind, sample = "int", 0
+        else:
+            raise UnsupportedFeatureError(f"Cannot format {ast.unparse(node)}: its type is unknown")
+        match = self._FORMAT_SPEC.fullmatch(spec)
+        try:
+            format(sample, spec)  # CPython decides which specs are valid for the type.
+        except ValueError as e:
+            raise UnsupportedFeatureError(f"Format spec ':{spec}' is invalid for {kind}: {e}") from e
+        type_char = match["type"] if match else None
+        if not match or (kind == "float" and not type_char and match["prec"]):
+            raise UnsupportedFeatureError(f"Format spec ':{spec}' is not supported for {kind}")
+
+        fill = "0" if match["zero"] else " "
+        align = match["align"] or ("=" if match["zero"] and kind != "str" else "<" if kind == "str" else ">")
+        width = int(match["width"] or 0)
+        prec = int(match["prec"]) if match["prec"] else -1
+        type_lit = f"'{type_char}'" if type_char else "0"
+        if kind == "str":
+            return f"multigen_pyformat_str({expr_code}, '{fill}', '{align}', {width}, {prec})"
+        if kind == "int" and type_char not in ("f", "e", "E", "%"):
+            cap = 72 + width
+            return f"multigen_pyformat_int((long long)({expr_code}), '{fill}', '{align}', {width}, {type_lit}, (char[{cap}]){{0}}, {cap})"
+        # A float spec; an int is converted first, as Python does. 'f' of 1e308 has 309 integer digits.
+        cap = 340 + max(prec, 0) + width
+        return f"multigen_pyformat_float((double)({expr_code}), '{fill}', '{align}', {width}, {prec}, {type_lit}, (char[{cap}]){{0}}, {cap})"
 
     def _to_c_string_expr(self, expr_code: str, node: ast.expr) -> str:
         """Wrap an expression for string formatting in C.
@@ -3654,9 +3759,14 @@ class MultiGenPythonToCConverter:
             loop_var = generator.target.id
             # Generate a clean index variable name
             index_var = self._generate_temp_var_name("idx")
-            vec_type = f"vec_{self._sanitize_type_name(self.variable_context[loop_var])}"
+            vec_type = self._local_type(container_name) or ""
+            if not vec_type.startswith("vec_"):
+                raise UnsupportedFeatureError(
+                    f"List comprehensions over {vec_type or container_name} are not supported"
+                )
             loop_code = f"for (size_t {index_var} = 0; {index_var} < {vec_type}_size(&{container_name}); {index_var}++)"
-            loop_var_decl = f"{self.variable_context[loop_var]} {loop_var} = *{vec_type}_at(&{container_name}, {index_var});\n        "
+            element = _element_read(vec_type, f"{vec_type}_at(&{container_name}, {index_var})")
+            loop_var_decl = f"{self.variable_context[loop_var]} {loop_var} = {element};\n        "
 
         else:
             raise UnsupportedFeatureError("Non-range iterables in comprehensions not yet supported")
@@ -3863,11 +3973,14 @@ class MultiGenPythonToCConverter:
                 # Iterate over set using STC iterator
                 iter_var = self._generate_temp_var_name("iter")
                 loop_code = f"{container_type}_iter {iter_var} = {container_type}_begin(&{container_name});\n    for (; {iter_var}.ref; {container_type}_next(&{iter_var}))"
-                loop_var_decl = f"{self.variable_context[loop_var]} {loop_var} = *{iter_var}.ref"
+                loop_var_decl = (
+                    f"{self.variable_context[loop_var]} {loop_var} = {_element_read(container_type, f'{iter_var}.ref')}"
+                )
             elif container_type and container_type.startswith("vec_"):
                 index_var = self._generate_temp_var_name("idx")
                 loop_code = f"for (size_t {index_var} = 0; {index_var} < {container_type}_size(&{container_name}); {index_var}++)"
-                loop_var_decl = f"{self.variable_context[loop_var]} {loop_var} = *{container_type}_at(&{container_name}, {index_var})"
+                element = _element_read(container_type, f"{container_type}_at(&{container_name}, {index_var})")
+                loop_var_decl = f"{self.variable_context[loop_var]} {loop_var} = {element}"
             else:
                 raise UnsupportedFeatureError(f"Set comprehension over {container_type} not yet supported")
         else:
@@ -3895,7 +4008,7 @@ class MultiGenPythonToCConverter:
         comp_code = f"""({{
     {result_container_type} {temp_var} = {{0}};
     {loop_code} {{
-        {loop_body_prefix}{condition_code}{result_container_type}_insert(&{temp_var}, {expr_str});
+        {loop_body_prefix}{condition_code}{self._set_add(result_container_type, temp_var, expr_str)};
     }}
     {temp_var};
 }})"""

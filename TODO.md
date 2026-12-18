@@ -2,6 +2,8 @@
 
 ## Medium
 
+- [ ] **f-string format specs are wrong on every backend but C.** C++ and Go print wrong values (`{2**40:d}` is `0` in C++, `%` shifts later arguments); OCaml, Haskell and Rust fail to build; LLVM refuses f-strings. The shared `format_spec_to_printf` pastes the Python spec into printf. Fixed in C by parsing the spec at conversion time.
+
 - [ ] **Float gaps left after int promotion.** Each backend now passes `floats.py`; these forms do not:
   - An int argument to a float parameter is not promoted in Go or LLVM.
   - `str(float)` and f-string floats use the native format in C and C++.
@@ -41,6 +43,10 @@
 
 - [ ] **Dict iteration order is unaudited in Haskell and OCaml.** Haskell's `Data.Map` iterates in key order, not insertion order. LLVM, C++, Rust and Go record insertion order.
 
+- [ ] **C set iteration order differs from CPython, silently.** `for x in s` over `{40, 3, 17, 1000, 2, 9}` prints `40 1000 2 17 9 3`; CPython prints `17 2 3 40 1000 9`. CPython's order for `int` follows its hash table layout; for `str` it changes per process. Decide with dict order: refuse set iteration whose result depends on order, or document it.
+
+- [ ] **C `str.split()` results cannot be iterated by comprehensions.** `split` returns `multigen_string_array_t*`, while `list[str]` is `vec_cstr`; comprehensions over the former are refused.
+
 - [ ] **C dict iteration is wrong or missing (REVIEW_C.md H7, H12).** Decision needed first: insertion-ordered maps, refuse iteration, or document hash order.
   - H12: `.keys()` on an int-keyed dict yields hash order. Inserting `50 3 17 1000 2` iterates as `1000 50 2 17 3`.
   - H7: a `str`-keyed dict cannot be iterated; the runtime map has no iterator.
@@ -48,7 +54,6 @@
   - Probes `h07_dict_str_keys_iteration` and `h12_dict_iteration_order` are strict xfails.
 
 - [ ] **C type gaps.**
-  - `set[str]` maps to `set_int`.
   - A call to a function not yet converted is typed `int`.
   - `f([1, 2])` to a `list[float]` parameter does not compile.
   - Unannotated retyping (`t = 1; t = 2.5`) keeps the first type.
@@ -68,7 +73,7 @@
 
 ## Low
 
-- [ ] **C `cstr_from` copies leak.** List literals and comprehensions of `str` copy each element and never drop it.
+- [ ] **C string temporaries leak.** List literals and comprehensions of `str` copy each element with `cstr_from` and never drop it. Each f-string result (`multigen_sprintf_string`), each `str` field formatted with a spec (`multigen_pyformat_str`), and each `read()`/`readline()` result is heap memory that is never freed.
 
 - [ ] **C `sum` of an empty `list[float]` prints `0.0`**; Python prints `0`.
 

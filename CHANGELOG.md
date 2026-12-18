@@ -128,6 +128,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Fixed
 
+- **C `set[str]` and `list[str]` elements.** `set[str]` mapped to `set_int`, so no operation on it compiled; it is now an STC set owning `cstr` keys. An element of a `list[str]`, in a loop, comprehension or subscript, was an STC `cstr` used as an int or `char*`: `print` showed a number and `len()` called `vec_int_size`. It is now read as its `char*`. Comprehensions over a `list[str]` were refused and now translate. Probes `c20_set_of_str`, `c21_list_of_str_elements`.
+
+- **C `set.remove()` of a missing element did not raise.** `remove` and `discard` both lowered to an erase that ignores a missing element; `remove` now raises `KeyError`. Probe `c19_set_remove_missing`.
+
+- **C `with open()` file methods did not compile, and a file was not closed on early exit.** `f.write()` and `f.read()` became calls to undeclared `f_write()`/`f_read()`. A `return` or an exception in the body skipped `fclose`, so a later read of the file missed buffered writes; the file now closes on every exit, as Python's does. `write`, `read` and `readline` are translated, with Python's newline translation on read. Other methods, `+` and binary modes, a non-literal mode, and use of the handle after its block are refused. Probe `c18_with_open_file_methods`.
+
+- **C f-string format specs printed wrong values.** The spec was pasted into a printf format. `%` became a literal and shifted every later argument; `d`, `x` and `o` read a `long long` as `int`, so `{2**40:d}` printed `0`; negative hex came out in two's complement. The converter now parses the spec, and the runtime formats as Python's `format()` does. A spec CPython rejects for the type, such as `{n:.2d}`, is refused. Probe `c17_fstring_format_specs`. Go, C++, Rust, OCaml and Haskell share the printf mapping and still fail; see `TODO.md`.
+
 - **C containers changed in `try` read stale after an exception.** Only scalar locals were declared `volatile`; a `vec_int` grown in the `try` body showed its pre-`try` size in the handler under clang `-O2`, which kept the struct in registers. Every non-scalar local of a function containing `try` now has its address escaped (`MGEN_ESCAPE`, a GNU asm barrier), over making it `volatile`, because runtime APIs take non-volatile pointers and casting the qualifier away is undefined. All such locals are escaped, not only those the `try` body names, since a callee can change one through a pointer parameter.
 
 - **C backend refuses constructs it mistranslated** (REVIEW_C.md priority 1). Each built and ran with wrong output, or crashed: `while`/`for` with `else`, `str` indexing (yielded a char code), `min`/`max`/`sum` (scalars passed to array helpers), `__init__` statements other than `self.x = ...` (dropped), `with` on anything but a single `open()`, and slices with a negative or non-literal step. Refusal over translation where the fix needs work queued in later priorities.
