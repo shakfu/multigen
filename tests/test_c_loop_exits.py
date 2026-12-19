@@ -83,14 +83,15 @@ def f(n: int) -> int:
     assert "for (long long i = 0; i < n; i += 1)" in c_code
 
 
-def test_container_target_read_after_loop_refused() -> None:
-    with pytest.raises(UnsupportedFeatureError, match="'row' is first assigned inside a block"):
-        convert("""
+def test_container_target_read_after_loop_is_declared_at_function_scope() -> None:
+    c_code = convert("""
 def f(m: list[list[int]]) -> int:
     for row in m:
         pass
     return len(row)
 """)
+    assert "vec_int row = {0};" in c_code
+    assert "row = *vec_vec_int_at(&m, __mgen_i);" in c_code
 
 
 def test_break_outside_loop_refused() -> None:

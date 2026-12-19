@@ -33,6 +33,7 @@ from typing import Any
 
 from ...frontend.ast_analyzer import is_typevar_call
 from ..converter_utils import (
+    MUTATING_METHODS,
     escape_string_for_c_family,
     extract_format_spec,
     find_in_place_mutated_params,
@@ -44,6 +45,7 @@ from ..converter_utils import (
 )
 from ..errors import SourceLocation, TypeMappingError, UnsupportedFeatureError
 from ..preferences import BackendPreferences, CPreferences
+from .aliasing import ELEMENT, Path, path_of, refuse_aliasing
 from .container_codegen import ContainerCodeGenerator
 from .containers import CContainerSystem
 from .enhanced_type_inference import EnhancedTypeInferenceEngine, InferredType, TypeConfidence
@@ -597,6 +599,161 @@ def _qualify_try_assigned(line: str, names: set[str]) -> str:
     return f"{indent}{declared} {name}{line[match.end() :]}"
 
 
+RECEIVER = "\0receiver"  # Marks a method that mutates its receiver; no Python name can equal it.
+
+
+def _root_name(expr: ast.expr) -> str | None:
+    """Return the variable an attribute or subscript chain starts from."""
+    while isinstance(expr, (ast.Attribute, ast.Subscript)):
+        expr = expr.value
+    return expr.id if isinstance(expr, ast.Name) else None
+
+
+def _mutated_struct_params(module: ast.Module, structs: set[str]) -> dict[str, set[str]]:
+    """Map each function and method, by C name, to the struct parameters it may mutate.
+
+    A method's receiver is included as "self". A struct parameter counts when the callable
+    stores through it (`p.x = v`, `p.pos.x = v`), calls a method that mutates its receiver on
+    it or on one of its fields, or passes it on to a parameter that counts.
+    """
+    callables: dict[str, tuple[ast.FunctionDef, list[str]]] = {}
+    methods: dict[str, list[str]] = {}
+    struct_params: dict[str, set[str]] = {}
+    for stmt in module.body:
+        if isinstance(stmt, ast.FunctionDef):
+            callables[stmt.name] = (stmt, [a.arg for a in stmt.args.args])
+            struct_params[stmt.name] = set()
+        elif isinstance(stmt, ast.ClassDef):
+            for method in stmt.body:
+                if isinstance(method, ast.FunctionDef) and method.args.args:
+                    c_name = f"{stmt.name}_new" if method.name == "__init__" else f"{stmt.name}_{method.name}"
+                    callables[c_name] = (method, [a.arg for a in method.args.args[1:]])
+                    methods.setdefault(method.name, []).append(c_name)
+                    struct_params[c_name] = {method.args.args[0].arg}
+    for c_name, (func, names) in callables.items():
+        struct_params[c_name] |= {
+            a.arg
+            for a in func.args.args
+            if a.arg in names and isinstance(a.annotation, ast.Name) and a.annotation.id in structs
+        }
+    mutated: dict[str, set[str]] = {c_name: set() for c_name in callables}
+    for c_name, (func, _) in callables.items():
+        for node in ast.walk(func):
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                targets = [node.target]
+            for target in targets:
+                root = _root_name(target) if isinstance(target, ast.Attribute) else None
+                if root in struct_params[c_name]:
+                    mutated[c_name].add(root)
+    changed = True
+    while changed:
+        changed = False
+        for c_name, (func, _) in callables.items():
+            own = struct_params[c_name]
+            for node in ast.walk(func):
+                if not isinstance(node, ast.Call):
+                    continue
+                reached: list[tuple[str, int, ast.expr]] = []
+                if isinstance(node.func, ast.Name):
+                    callee = f"{node.func.id}_new" if node.func.id in structs else node.func.id
+                    if callee in callables:
+                        reached = [(callee, index, arg) for index, arg in enumerate(node.args)]
+                elif isinstance(node.func, ast.Attribute):
+                    for callee in methods.get(node.func.attr, []):
+                        reached.append((callee, -1, node.func.value))
+                        reached.extend((callee, index, arg) for index, arg in enumerate(node.args))
+                for callee, index, arg in reached:
+                    func_params = callables[callee][0].args.args
+                    if index < 0:
+                        param: str | None = func_params[0].arg
+                        root = _root_name(arg)
+                    else:
+                        params = callables[callee][1]
+                        param = params[index] if index < len(params) else None
+                        root = arg.id if isinstance(arg, ast.Name) else None
+                    if param in mutated[callee] and root in own and root not in mutated[c_name]:
+                        mutated[c_name].add(root)
+                        changed = True
+    for c_name, (func, names) in callables.items():
+        if len(func.args.args) > len(names) and func.args.args[0].arg in mutated[c_name]:
+            mutated[c_name].add(RECEIVER)
+    return mutated
+
+
+_SCALAR_ANNOTATIONS = frozenset({"int", "float", "bool", "str"})
+
+
+def _is_scalar_annotation(function: ast.FunctionDef, name: str) -> bool:
+    """Report whether a parameter is annotated int, float, bool or str, which C passes by value safely."""
+    for arg in function.args.args:
+        if arg.arg == name:
+            return isinstance(arg.annotation, ast.Name) and arg.annotation.id in _SCALAR_ANNOTATIONS
+    return False
+
+
+def _refuse_mutated_and_rebound(function: ast.FunctionDef, containers: set[str], structs: set[str]) -> None:
+    """Refuse a container or struct parameter the function both mutates and rebinds.
+
+    The caller sees the mutations made before the rebinding and not those after; neither a copy
+    nor an alias gives that.
+    """
+    rebound: set[str] = set()
+    mutated: set[str] = set()
+    for node in ast.walk(function):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name):
+                    (mutated if isinstance(node, ast.AugAssign) else rebound).add(target.id)
+                elif isinstance(target, (ast.Subscript, ast.Attribute)) and isinstance(target.value, ast.Name):
+                    mutated.add(target.value.id)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+        ):
+            name = node.func.value.id
+            if name in structs or node.func.attr in MUTATING_METHODS:
+                mutated.add(name)
+    for name in sorted((containers | structs) & mutated & rebound):
+        raise UnsupportedFeatureError(f"'{function.name}' mutates its parameter '{name}' and also rebinds it")
+
+
+def _alias_ref_params(lines: list[str], names: set[str]) -> list[str]:
+    """Make each by-pointer parameter `xs` read and write the caller's object as `(*xs__ref)`.
+
+    A copy would lose the caller's update when an exception leaves the function, and a
+    reallocating push would free the buffer the caller still holds.
+    """
+    if not names:
+        return lines
+    alternatives = "|".join(sorted(names))
+    pattern = re.compile(rf'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|(\.|->)?\b({alternatives})\b')
+
+    def alias(match: re.Match[str]) -> str:
+        if match.group(2) is None or match.group(1):
+            return match.group(0)
+        return f"(*{match.group(2)}__ref)"
+
+    return [pattern.sub(alias, line) for line in lines]
+
+
+def _refuse_rebound_ref_params(function: ast.FunctionDef, names: set[str]) -> None:
+    """Refuse a by-pointer parameter that a loop, comprehension, with or except also binds."""
+    for node in ast.walk(function):
+        bound = node.id if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) else None
+        if isinstance(node, ast.ExceptHandler):
+            bound = node.name
+        if bound in names and not any(
+            isinstance(parent, ast.AugAssign) and parent.target is node for parent in ast.walk(function)
+        ):
+            raise UnsupportedFeatureError(
+                f"'{function.name}' mutates its parameter '{bound}' and also binds that name; use another name"
+            )
+
+
 _LOCAL_DECLARATION = re.compile(r"^(\s*)([A-Za-z_]\w*\*?) (\w+)(?: = .*)?;$")
 
 
@@ -690,7 +847,6 @@ class MultiGenPythonToCConverter:
         self.function_return_types: dict[str, str] = {}
         # function -> container params it mutates in place (copied in, written back)
         self.mutated_params: dict[str, set[str]] = {}
-        self._writeback: list[str] = []
         self._in_constructor = False  # A return in __init__ yields the struct being built.
         self._module_constants: dict[str, str] = {}  # name -> type label, seen by every function
         # function -> per-position param name when passed by pointer, else None
@@ -705,6 +861,8 @@ class MultiGenPythonToCConverter:
         self._temp_var_counters: dict[str, int] = {}
         # Per-function: locals to declare at function scope, and their declarations.
         self._hoist: set[str] = set()
+        self._struct_ref_params: dict[str, set[str]] = {}
+        self._capturing: set[str] = set()
         self._hoisted_decls: list[str] = []
         # Hoisted names declared so far, with their C type; for targets that are read after their loop.
         self._hoist_declared: dict[str, str] = {}
@@ -729,7 +887,7 @@ class MultiGenPythonToCConverter:
 
         # NEW: Phase 0 - Enhanced type inference (multi-pass analysis)
         self.inferred_types = self.type_engine.analyze_module(node)
-        self.mutated_params = find_in_place_mutated_params(node)
+        self.mutated_params = find_in_place_mutated_params(node, augmented_mutates=True)
         self._module_functions = [stmt for stmt in node.body if isinstance(stmt, ast.FunctionDef)]
 
         # Get inference statistics for debugging
@@ -773,6 +931,11 @@ class MultiGenPythonToCConverter:
             with _located(cls):
                 struct_defs[cls.name] = self._register_class(cls)
         parts.extend(f"typedef struct {cls.name} {cls.name};" for cls in classes)
+        self._struct_ref_params = _mutated_struct_params(
+            node, {name for name, info in self.defined_structs.items() if not info.get("is_namedtuple")}
+        )
+        self._capturing = self._capturing_callables(node)
+        self._refuse_containers_of_classes(node)
         parts.extend(self._ordered_structs(struct_defs))
         prototypes = []
         for stmt in node.body:
@@ -1260,21 +1423,19 @@ class MultiGenPythonToCConverter:
 
         signature, return_type, params = self._function_signature(node)
         self.function_return_types[node.name] = return_type
-        ref_prologue: list[str] = []
-        self._writeback = []
         self._ref_param_names[node.name] = [name if is_ref else None for _, name, is_ref in params]
+        refs = {name for _, name, is_ref in params if is_ref}
+        _refuse_rebound_ref_params(node, refs)
+        self._refuse_mutated_and_rebound_params(node, [(c_type, name) for c_type, name, _ in params])
         try_assigned = _names_assigned_in_try(node)
-        for c_type, name, is_ref in params:
+        for c_type, name, _ in params:
             self.variable_context[name] = c_type
-            if is_ref:
-                ref_prologue.append(f"{c_type} {name} = *{name}__ref;")
-                self._writeback.append(f"*{name}__ref = {name};")
         gen_vec_type = return_type
         if is_generator:
             self._current_gen_vec_type = gen_vec_type
 
         # Convert function body
-        body_lines = list(ref_prologue)
+        body_lines: list[str] = []
 
         # For generators, inject accumulator at start
         if is_generator:
@@ -1288,14 +1449,12 @@ class MultiGenPythonToCConverter:
         body_lines[declarations_at:declarations_at] = self._hoisted_decls
 
         body_lines = [_qualify_try_assigned(line, try_assigned) for line in body_lines]
-        body_lines = _escape_struct_locals(body_lines, node)
+        body_lines = _alias_ref_params(_escape_struct_locals(body_lines, node), refs)
+        refuse_aliasing(node, self)
 
         # For generators, add return at end
         if is_generator:
             body_lines.append("return __mgen_result;")
-        elif self._writeback and not (node.body and isinstance(node.body[-1], ast.Return)):
-            body_lines.extend(self._writeback)
-        self._writeback = []
 
         # Format function
         body = "\n".join(f"    {line}" if line.strip() else "" for line in body_lines)
@@ -1392,15 +1551,43 @@ class MultiGenPythonToCConverter:
 
     def _declare_hoisted(self, name: str, c_type: str, value_expr: str) -> str:
         """Declare a block-bound local at function scope and assign it at the binding site."""
-        if c_type not in _VOLATILE_SCALARS:
-            raise UnsupportedFeatureError(
-                f"'{name}' is first assigned inside a block and used outside it; only int, float, bool and str "
-                f"locals are supported there, not {c_type}"
-            )
         self.variable_context[name] = c_type
         self._hoist_declared[name] = c_type
-        self._hoisted_decls.append(f"{c_type} {name} = {'NULL' if c_type.endswith('*') else '0'};")
+        if c_type in _VOLATILE_SCALARS:
+            self._hoisted_decls.append(f"{c_type} {name} = {'NULL' if c_type.endswith('*') else '0'};")
+        else:
+            decl_type = f"{found[0]}_t*" if (found := _str_map(c_type)) else c_type
+            empty = "NULL" if decl_type.endswith("*") else "{0}"
+            self._hoisted_decls.append(f"{decl_type} {name} = {empty};")
         return f"{name} = {value_expr};"
+
+    def _hoisted_container_annotation(self, stmt: ast.AnnAssign, name: str) -> str:
+        """Convert `xs: list[int] = ...` as a declaration, then make it assign the hoisted local."""
+        declared = self._hoist_declared.get(name)
+        self._hoist.discard(name)
+        self.variable_context.pop(name, None)
+        try:
+            declaration = self._convert_annotated_assignment(stmt)
+        finally:
+            self._hoist.add(name)
+        c_type = self.variable_context[name]
+        if declared is not None and declared != c_type:
+            raise UnsupportedFeatureError(f"'{name}' is re-annotated as {c_type}, was {declared}")
+        return self._assign_hoisted_container(name, c_type, declaration)
+
+    def _assign_hoisted_container(self, name: str, c_type: str, declaration: str) -> str:
+        """Turn the first line of a container's declaration into an assignment to its hoisted local."""
+        if name not in self._hoist_declared:
+            self._declare_hoisted(name, c_type, "")
+        decl_type = f"{found[0]}_t*" if (found := _str_map(c_type)) else c_type
+        first, newline, rest = declaration.partition("\n")
+        prefix = f"{decl_type} {name} = "
+        if not first.startswith(prefix):
+            raise UnsupportedFeatureError(f"'{name}' is first assigned inside a block and used outside it")
+        value = first[len(prefix) :]
+        if value == "{0};":
+            value = f"({c_type}){{0}};"
+        return f"{name} = {value}{newline}{rest}"
 
     def _get_generator_vec_type(self, node: ast.FunctionDef, return_type: str) -> str:
         """Determine the C vec type for a generator function."""
@@ -1492,7 +1679,6 @@ class MultiGenPythonToCConverter:
         Python programs may return meaningful values, but Unix convention is
         0 = success, non-zero = failure.
         """
-        writeback = " ".join(self._writeback)
         # A leaked frame would send a later throw to this function's dead stack; an open file loses its buffer.
         pops = " ".join(reversed(self._unwind))
         # Special case: main() should always return 0 for Unix compatibility
@@ -1500,7 +1686,7 @@ class MultiGenPythonToCConverter:
             # If returning a value from main, just return 0 instead
             return f"{{ {pops} return 0; }}" if pops else "return 0;"
 
-        leaving = " ".join(part for part in (pops, writeback) if part)
+        leaving = pops
         if self._in_constructor:
             # The type checker allows only `return` or `return None` in __init__.
             return f"{{ {leaving} return obj; }}" if leaving else "return obj;"
@@ -1522,10 +1708,142 @@ class MultiGenPythonToCConverter:
             return f"{{ {ret_type} __mgen_ret = {value_expr}; {leaving} return __mgen_ret; }}"
         return f"return {value_expr};"
 
+    def _refuse_containers_of_classes(self, module: ast.Module) -> None:
+        """Refuse a container annotation that names a class: the type mapping would substitute int for it."""
+        for node in ast.walk(module):
+            annotation = getattr(node, "annotation", None) if isinstance(node, (ast.arg, ast.AnnAssign)) else None
+            if isinstance(node, ast.FunctionDef):
+                annotation = node.returns
+            if not isinstance(annotation, ast.Subscript):
+                continue
+            for name in ast.walk(annotation.slice):
+                if isinstance(name, ast.Name) and name.id in self.defined_structs:
+                    with _located(node if isinstance(node, ast.stmt) else annotation):
+                        raise UnsupportedFeatureError(
+                            f"{ast.unparse(annotation)} holds instances of the class '{name.id}'; "
+                            "containers of class instances are not supported"
+                        )
+
+    def _path_c_type(self, path: Path) -> str | None:
+        """Return the C type of the value a path names in the current function, if known."""
+        c_type = self.variable_context.get(path[0])
+        for step in path[1:]:
+            if c_type is None:
+                return None
+            if step == ELEMENT:
+                element = c_type[4:] if c_type.startswith("vec_") else None
+                c_type = _ELEMENT_OF_CONTAINER.get(c_type) or element
+            else:
+                struct = self.defined_structs.get(c_type.rstrip("*"))
+                c_type = struct["attributes"].get(step) if struct else None
+        return c_type
+
+    def alias_kind(self, path: Path) -> str | None:
+        """Return "vec", "map", "set" or "struct" for a path whose value C copies but Python shares."""
+        c_type = self._path_c_type(path)
+        if c_type is None or c_type in _VOLATILE_SCALARS:
+            return None
+        struct = self.defined_structs.get(c_type.rstrip("*"))
+        if struct is not None:
+            return None if struct.get("is_namedtuple") else "struct"
+        if c_type.endswith("*"):
+            return None  # The runtime's str-keyed maps and string arrays are already shared by pointer.
+        for prefix, kind in (("vec_", "vec"), ("map_", "map"), ("set_", "set")):
+            if c_type.startswith(prefix):
+                return kind
+        return None
+
+    def _callee_c_name(self, call: ast.Call) -> str | None:
+        """Return the C name of a user function, method or constructor a call reaches."""
+        if isinstance(call.func, ast.Name):
+            if call.func.id in self.defined_structs:
+                return f"{call.func.id}_new"
+            return call.func.id
+        if isinstance(call.func, ast.Attribute):
+            class_name = self._struct_of(call.func.value)
+            if class_name is not None:
+                return f"{class_name}_{call.func.attr}"
+        return None
+
+    def mutates_receiver(self, call: ast.Call) -> bool:
+        """Report whether a method call may mutate its receiver; an unresolved method may."""
+        if not isinstance(call.func, ast.Attribute):
+            return False
+        c_name = self._callee_c_name(call)
+        if c_name is None or c_name not in self._struct_ref_params:
+            return True
+        return RECEIVER in self._struct_ref_params[c_name]
+
+    def mutating_positions(self, call: ast.Call) -> set[int]:
+        """Return the argument positions a call's callee takes by pointer to mutate."""
+        c_name = self._callee_c_name(call)
+        names = self._ref_param_names.get(c_name, []) if c_name else []
+        return {index for index, name in enumerate(names) if name is not None}
+
+    def call_captures(self, call: ast.Call) -> bool:
+        """Report whether a call may return or store one of its arguments or its receiver."""
+        if isinstance(call.func, ast.Name) and (info := self.defined_structs.get(call.func.id)) is not None:
+            if info.get("is_dataclass") or info.get("is_namedtuple"):
+                # The generated constructor copies each argument into a field.
+                return any(t in self.defined_structs for t in info["instance_vars"].values())
+        c_name = self._callee_c_name(call)
+        return c_name is not None and c_name in self._capturing
+
+    def _capturing_callables(self, module: ast.Module) -> set[str]:
+        """Return the C names of functions and methods that return or store a parameter, or part of one."""
+        callables: list[tuple[str, ast.FunctionDef, list[ast.arg]]] = []
+        for stmt in module.body:
+            if isinstance(stmt, ast.FunctionDef):
+                callables.append((stmt.name, stmt, stmt.args.args))
+            elif isinstance(stmt, ast.ClassDef):
+                for method in self._extract_methods(stmt):
+                    callables.append((self._method_c_name(stmt.name, method), method, method.args.args))
+        capturing = set()
+        for c_name, func, args in callables:
+            shared = {a.arg for a in args} | {
+                t.id
+                for node in ast.walk(func)
+                if isinstance(node, ast.For)
+                for t in [node.target]
+                if isinstance(t, ast.Name)
+            }
+            for node in ast.walk(func):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    if any(isinstance(t, ast.Name) for t in targets) and path_of(node.value) is not None:
+                        shared |= {t.id for t in targets if isinstance(t, ast.Name)}
+            for node in ast.walk(func):
+                values: list[ast.expr] = []
+                if isinstance(node, ast.Return) and node.value is not None:
+                    values = [node.value]
+                elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    if any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in targets):
+                        values = [node.value]
+                elif (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("append", "insert", "add")
+                ):
+                    values = list(node.args[-1:])
+                for value in values:
+                    for source in [value, *getattr(value, "elts", [])]:
+                        path = path_of(source)
+                        if path is not None and path[0] in shared and not _is_scalar_annotation(func, path[0]):
+                            capturing.add(c_name)
+        return capturing
+
     def _is_ref_param(self, func: str, param: str, c_type: str) -> bool:
-        """Report whether a container parameter is mutated in place and so passed by pointer."""
+        """Report whether a container or struct parameter is mutated in place and so passed by pointer."""
+        if c_type in self.defined_structs:
+            return param in self._struct_ref_params.get(func, set())
         is_container = c_type.startswith(("vec_", "map_", "set_")) and not c_type.endswith("*")
         return is_container and param in self.mutated_params.get(func, set())
+
+    def _refuse_mutated_and_rebound_params(self, function: ast.FunctionDef, params: list[tuple[str, str]]) -> None:
+        """Apply _refuse_mutated_and_rebound to a callable's (c_type, name) parameters."""
+        containers = {n for t, n in params if t.startswith(("vec_", "map_", "set_")) and not t.endswith("*")}
+        _refuse_mutated_and_rebound(function, containers, {n for t, n in params if t in self.defined_structs})
 
     def _convert_assignment(self, stmt: ast.Assign) -> str:
         """Convert assignment statement."""
@@ -1636,14 +1954,18 @@ class MultiGenPythonToCConverter:
 
                 if isinstance(stmt.value, ast.Dict) and not stmt.value.keys:
                     inferred_type = self._infer_dict_type_from_usage(var_name) or inferred_type
-                if var_name in self._hoist:
+                if var_name in self._hoist and inferred_type in _VOLATILE_SCALARS:
                     return self._declare_hoisted(var_name, inferred_type, value_expr)
                 _refuse_unsupported_map(inferred_type)
                 self.variable_context[var_name] = inferred_type
                 if found := _str_map(inferred_type):
                     # String-keyed maps are the runtime's map, held by pointer.
-                    return f"{found[0]}_t* {var_name} = {found[0]}_new();"
-                return f"{inferred_type} {var_name} = {value_expr};"
+                    declaration = f"{found[0]}_t* {var_name} = {found[0]}_new();"
+                else:
+                    declaration = f"{inferred_type} {var_name} = {value_expr};"
+                if var_name in self._hoist:
+                    return self._assign_hoisted_container(var_name, inferred_type, declaration)
+                return declaration
 
         else:
             raise UnsupportedFeatureError("Only simple variable and attribute assignment supported")
@@ -1666,6 +1988,12 @@ class MultiGenPythonToCConverter:
         # Handle simple variable annotation
         elif isinstance(stmt.target, ast.Name):
             var_name = stmt.target.id
+            if (
+                var_name in self._hoist
+                and stmt.value is not None
+                and self._annotation_c_type(stmt.annotation) not in _VOLATILE_SCALARS
+            ):
+                return self._hoisted_container_annotation(stmt, var_name)
             type_annotation = self._get_type_annotation(stmt.annotation)
 
             # Check if the value expression has a more specific type than the annotation
@@ -2204,10 +2532,14 @@ class MultiGenPythonToCConverter:
         return f"{obj}->{attr}" if pointer else f"{obj}.{attr}"
 
     def _struct_of(self, expr: ast.expr) -> str | None:
-        """Return the class of a local holding a struct or a pointer to one (such as self), else None."""
-        if not isinstance(expr, ast.Name):
+        """Return the class of a local or field holding a struct or a pointer to one (such as self), else None."""
+        if isinstance(expr, ast.Attribute):
+            c_type = self._attribute_type(expr) or ""
+        elif isinstance(expr, ast.Name):
+            c_type = self.variable_context.get(expr.id, "")
+        else:
             return None
-        c_type = self.variable_context.get(expr.id, "").rstrip("*")
+        c_type = c_type.rstrip("*")
         return c_type if c_type in self.defined_structs else None
 
     def _attribute_type(self, expr: ast.Attribute) -> str | None:
@@ -2520,6 +2852,7 @@ class MultiGenPythonToCConverter:
                     return f"({func_name}){{{args_str}}}"
                 else:
                     # Regular class instantiation: ClassName() -> ClassName_new()
+                    self._ref_args(f"{func_name}_new", expr.args, args)
                     args_str = ", ".join(args)
                     return f"{func_name}_new({args_str})"
 
@@ -2557,6 +2890,14 @@ class MultiGenPythonToCConverter:
                     return f"multigen_str_len({args[0]})"
                 if func_name == "len" and len(expr.args) == 1 and _builds_container(expr.args[0]):
                     return self._len_of_call(expr.args[0], args[0])
+                if (
+                    func_name == "len"
+                    and len(expr.args) == 1
+                    and isinstance(expr.args[0], ast.Subscript)
+                    and (element := self._subscript_c_type(expr.args[0])) is not None
+                    and element.startswith(("vec_", "map_", "set_"))
+                ):
+                    return f"{element}_size(&{args[0]})"
                 return self._convert_builtin_with_runtime(func_name, args)
             else:
                 # Emitting an unhandled builtin as a C call linked a different function, or none.
@@ -2564,15 +2905,7 @@ class MultiGenPythonToCConverter:
                     raise UnsupportedFeatureError(f"Built-in {func_name}() is not supported")
                 for index, c_type in enumerate(self._param_types.get(func_name, [])[: len(expr.args)]):
                     args[index] = self._coerce(expr.args[index], args[index], c_type)
-                if func_name in self._ref_param_names:
-                    for index, name in enumerate(self._ref_param_names[func_name]):
-                        if name is None or index >= len(expr.args):
-                            continue
-                        if not isinstance(expr.args[index], ast.Name):
-                            raise UnsupportedFeatureError(
-                                f"'{func_name}' mutates argument {index + 1}; pass a variable, not an expression"
-                            )
-                        args[index] = f"&{args[index]}"
+                self._ref_args(func_name, expr.args, args)
                 args_str = ", ".join(args)
                 return f"{func_name}({args_str})"
 
@@ -2819,6 +3152,20 @@ class MultiGenPythonToCConverter:
         # The cast covers size_t from len() and int-returning runtime helpers.
         return "%lld", f"(long long)({c_arg})"
 
+    def _ref_args(self, c_name: str, given: list[ast.expr], args: list[str]) -> None:
+        """Pass the address of each argument the callee mutates in place."""
+        for index, name in enumerate(self._ref_param_names.get(c_name, [])):
+            if name is None or index >= len(given):
+                continue
+            arg = given[index]
+            if not isinstance(arg, ast.Name):
+                raise UnsupportedFeatureError(
+                    f"'{c_name}' mutates argument {index + 1}; pass a variable, not an expression"
+                )
+            # `self` and other struct pointers are passed as they are.
+            if not self.variable_context.get(arg.id, "").endswith("*"):
+                args[index] = f"&{args[index]}"
+
     def _convert_method_call(self, expr: ast.Call) -> str:
         """Convert method calls: obj.method(args) -> ClassName_method(&obj, args)."""
         if not isinstance(expr.func, ast.Attribute):
@@ -2864,6 +3211,7 @@ class MultiGenPythonToCConverter:
             is_pointer = self.variable_context.get(getattr(obj_expr, "id", ""), "").endswith("*")
             params = self._param_types.get(f"{class_name}_{method_name}", [])
             args = [self._coerce(a, c, t) for a, c, t in zip(expr.args, args, params)] + args[len(params) :]
+            self._ref_args(f"{class_name}_{method_name}", expr.args, args)
             args_str = ", ".join([obj if is_pointer else f"&{obj}"] + args)
             return f"{class_name}_{method_name}({args_str})"
         else:
@@ -3014,6 +3362,9 @@ class MultiGenPythonToCConverter:
                 var_type = self.variable_context[var_name]
                 return var_type.startswith("vec_") or var_type == "list"
 
+        if isinstance(expr, ast.Subscript):
+            return (self._subscript_c_type(expr) or "").startswith("vec_")
+
         return False
 
     def _convert_list_method(
@@ -3022,7 +3373,9 @@ class MultiGenPythonToCConverter:
         """Convert list method calls to STC vector operations."""
         # Get the variable name to determine the vec type
         vec_type = "vec_int"  # Default
-        if isinstance(obj_expr, ast.Name):
+        if isinstance(obj_expr, ast.Subscript):
+            vec_type = self._subscript_c_type(obj_expr) or vec_type
+        elif isinstance(obj_expr, ast.Name):
             var_name = obj_expr.id
 
             # Check variable_context first (most reliable for local vars)
@@ -4175,13 +4528,17 @@ class MultiGenPythonToCConverter:
         else:  # Python >= 3.9
             index = self._convert_expression(expr.slice)
 
-        # Check if this is a nested subscript (e.g., a[i][j])
+        # A nested subscript a[i][j]: a[i] is an lvalue of the inner vec type, read through a pointer once.
         if isinstance(expr.value, ast.Subscript):
-            # This is nested - handle the outer subscript first
+            inner_type = self._subscript_c_type(expr.value)
+            if inner_type is None or not inner_type.startswith("vec_"):
+                raise UnsupportedFeatureError(f"{ast.unparse(expr)} is not supported")
             inner = self._convert_subscript(expr.value)
-            # The inner subscript returns a pointer (vec_int*), so we can use it directly
-            # vec_vec_int_at returns vec_int*, so: *vec_int_at(vec_vec_int_at(&a, i), j)
-            return f"*vec_int_at({inner}, {index})"
+            row = self._generate_temp_var_name("row")
+            element = _element_read(
+                inner_type, f"{inner_type}_at({row}, multigen_index({index}, {inner_type}_size({row})))"
+            )
+            return f"({{ {inner_type}* {row} = &{inner}; {element}; }})"
 
         # Convert object expression
         obj = self._convert_expression(expr.value)
@@ -4202,9 +4559,9 @@ class MultiGenPythonToCConverter:
                 # If it's a multigen_string_array_t*, use multigen_string_array_get()
                 if c_type == "multigen_string_array_t*":
                     return f"multigen_string_array_get({obj}, {index})"
-                # If it's a nested vector (vec_vec_int), first access returns a vec_int*
+                # An element of a nested vector is itself a vec: an lvalue, so methods can grow it in place.
                 elif c_type == "vec_vec_int":
-                    return f"vec_vec_int_at(&{obj}, multigen_index({index}, vec_vec_int_size(&{obj})))"
+                    return f"(*vec_vec_int_at_mut(&{obj}, multigen_index({index}, vec_vec_int_size(&{obj}))))"
                 # If it's an STC vector type, use vec_*_at() function
                 elif c_type.startswith("vec_"):
                     return _element_read(c_type, f"{c_type}_at(&{obj}, multigen_index({index}, {c_type}_size(&{obj})))")
@@ -4445,7 +4802,10 @@ class MultiGenPythonToCConverter:
         for method in self._extract_methods(node):
             signature, return_type = self._method_signature(node.name, method)
             self.function_return_types[self._method_c_name(node.name, method)] = return_type
-            self._param_types[self._method_c_name(node.name, method)] = [t for t, _ in self._method_params(method)]
+            c_name = self._method_c_name(node.name, method)
+            self._param_types[c_name] = [t for t, _ in self._method_params(method)]
+            refs = self._method_ref_params(node.name, method)
+            self._ref_param_names[c_name] = [name if name in refs else None for _, name in self._method_params(method)]
             prototypes.append(f"{signature};")
         return prototypes
 
@@ -4477,25 +4837,29 @@ class MultiGenPythonToCConverter:
 
     def _method_params(self, method: ast.FunctionDef) -> list[tuple[str, str]]:
         """Return (c_type, name) for a method's parameters after self."""
-        # Only free functions write a mutated container back to the caller.
+        return [(self._annotation_c_type(arg.annotation), arg.arg) for arg in method.args.args[1:]]
+
+    def _method_ref_params(self, class_name: str, method: ast.FunctionDef) -> set[str]:
+        """Names of a method's container parameters it mutates in place, which it takes by pointer."""
         probe = copy.deepcopy(method)
         probe.name = "__mgen_method"
         module = ast.Module(body=[*getattr(self, "_module_functions", []), probe], type_ignores=[])
-        mutated = find_in_place_mutated_params(module).get(probe.name, set())
-        params = []
-        for arg in method.args.args[1:]:
-            c_type = self._annotation_c_type(arg.annotation)
-            if arg.arg in mutated and c_type.startswith(("vec_", "map_", "set_")):
-                raise UnsupportedFeatureError(
-                    f"Method '{method.name}' mutates its container parameter '{arg.arg}'; "
-                    "only free functions pass the change back"
-                )
-            params.append((c_type, arg.arg))
-        return params
+        mutated = find_in_place_mutated_params(module, augmented_mutates=True).get(probe.name, set())
+        c_name = self._method_c_name(class_name, method)
+        return {
+            name
+            for c_type, name in self._method_params(method)
+            if (name in mutated and c_type.startswith(("vec_", "map_", "set_")) and not c_type.endswith("*"))
+            or (c_type in self.defined_structs and name in self._struct_ref_params.get(c_name, set()))
+        }
 
     def _method_signature(self, class_name: str, method: ast.FunctionDef) -> tuple[str, str]:
         """Return a method's (or constructor's) C signature and return type."""
-        params = [f"{c_type} {name}" for c_type, name in self._method_params(method)]
+        refs = self._method_ref_params(class_name, method)
+        params = [
+            f"{c_type}* {name}__ref" if name in refs else f"{c_type} {name}"
+            for c_type, name in self._method_params(method)
+        ]
         if method.name == "__init__":
             return f"{class_name} {class_name}_new({', '.join(params) or 'void'})", class_name
         return_type = self._annotation_c_type(method.returns) if method.returns else "void"
@@ -4592,13 +4956,20 @@ class MultiGenPythonToCConverter:
             converted = self._convert_method_statement(stmt, class_name)
             if converted:
                 body_lines.extend(converted.split("\n"))
-        body_lines = [
-            f"{class_name} obj = {{0}};",
-            f"{class_name}* self = &obj;",
-            *self._hoisted_decls,
-            *body_lines,
-            "return obj;",
-        ]
+        refs = self._method_ref_params(class_name, init_method)
+        _refuse_rebound_ref_params(init_method, refs)
+        self._refuse_mutated_and_rebound_params(init_method, self._method_params(init_method))
+        refuse_aliasing(init_method, self)
+        body_lines = _alias_ref_params(
+            [
+                f"{class_name} obj = {{0}};",
+                f"{class_name}* self = &obj;",
+                *self._hoisted_decls,
+                *body_lines,
+                "return obj;",
+            ],
+            refs,
+        )
 
         self._in_constructor = False
         self.current_function = old_function
@@ -4625,7 +4996,11 @@ class MultiGenPythonToCConverter:
         body_lines[0:0] = self._hoisted_decls
         try_assigned = _names_assigned_in_try(method)
         body_lines = [_qualify_try_assigned(line, try_assigned) for line in body_lines]
-        body_lines = _escape_struct_locals(body_lines, method)
+        refs = self._method_ref_params(class_name, method)
+        _refuse_rebound_ref_params(method, refs)
+        self._refuse_mutated_and_rebound_params(method, self._method_params(method))
+        body_lines = _alias_ref_params(_escape_struct_locals(body_lines, method), refs)
+        refuse_aliasing(method, self)
 
         body = "\n".join(f"    {line}" if line.strip() else "" for line in body_lines)
 

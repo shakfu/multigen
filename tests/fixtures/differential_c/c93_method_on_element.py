@@ -1,4 +1,4 @@
-"""C93: a method call on a list element is refused, not pasted onto the element's C text."""
+"""C93: a method call on a list element grows the element in place."""
 
 
 def main() -> int:

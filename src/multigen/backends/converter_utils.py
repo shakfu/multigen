@@ -202,15 +202,17 @@ _MUTATING_METHODS = frozenset(
         "popitem",
     }
 )
+MUTATING_METHODS = _MUTATING_METHODS
 
 
-def find_in_place_mutated_params(module: ast.Module) -> dict[str, set[str]]:
+def find_in_place_mutated_params(module: ast.Module, augmented_mutates: bool = False) -> dict[str, set[str]]:
     """Map each top-level function to the parameters it mutates in place.
 
     A parameter counts when the function stores through it (``p[i] = v``,
     ``p[i] += v``, ``del p[i]``), calls a mutating method on it, or passes it
     to a module function that mutates that argument. A parameter the function
     also rebinds (``p = ...``) is excluded: the caller never sees that object.
+    With ``augmented_mutates``, ``p += q`` counts too: on a list it extends the caller's object.
     """
     functions = {f.name: f for f in module.body if isinstance(f, ast.FunctionDef)}
     params = {name: [a.arg for a in f.args.args] for name, f in functions.items()}
@@ -238,7 +240,10 @@ def find_in_place_mutated_params(module: ast.Module) -> dict[str, set[str]]:
                 base = subscript_base(target)
                 if base in own:
                     hits.add(base)
-                elif isinstance(target, ast.Name) and target.id in own and not isinstance(node, ast.AugAssign):
+                elif isinstance(target, ast.Name) and target.id in own and isinstance(node, ast.AugAssign):
+                    if augmented_mutates:
+                        hits.add(target.id)
+                elif isinstance(target, ast.Name) and target.id in own:
                     rebinds.add(target.id)
             if (
                 isinstance(node, ast.Call)

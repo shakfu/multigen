@@ -126,12 +126,16 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | ~~Gap~~ Fixed | `p5`, `h06` slice steps | `c67` |
 | Final | `s08` `divmod()` | Returns a tuple. `chr()` is fixed (`c65`, `c66`) |
 | ~~Gap~~ Fixed | `m03` `dict[str, float]` | `c59` |
-| Gap | `h01` container first bound inside a block | Hoisting |
-| Gap | `h11` method grows a list parameter | Pass by pointer, as free functions do |
+| ~~Gap~~ Fixed | `h01` container first bound inside a block | `c100` |
+| ~~Gap~~ Fixed | `h11` method grows a list parameter | `c101`, `c102` |
+| Final | `c103` mutated parameter also bound by a loop or comprehension | Use another name |
 | Gap | `c53` bool in a container | `TODO.md` |
 | Final | `c73` module-level statement other than a constant | It ran at import; move it into a function |
 | Gap | `c74` set operators | `TODO.md` |
 | Final | `c75` `and`/`or` over operands of different types | The result's type depends on its value |
-| Gap | `c93` method call on a list element | `TODO.md` |
+| ~~Gap~~ Fixed | `c93` method call on a list element | `c104` |
+| Final | `c107`-`c113` a change through one of two names for a list or instance | C copies the header or struct; see `aliasing.py` |
+| Gap | `c114` list or dict of class instances | It was typed as a list of int |
+| Final | `c115` parameter both mutated and rebound | Neither a copy nor an alias matches |
 | Final | `c94`, `c95` `TypeVar` | Refused for every backend; use concrete types |
 | Final | `c96`-`c99` forms the row notes exclude | Two `for` clauses, `with` without `as` or with two managers, `!r` |
