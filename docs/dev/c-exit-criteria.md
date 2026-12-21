@@ -15,6 +15,8 @@ These decisions apply to every backend. Settle them before C work fixes their be
 - ~~**Dict and set iteration order.**~~ Decided (`docs/dev/semantic-contracts.md`): dicts iterate in insertion order; a set loop
   is accepted only when its result does not depend on order, otherwise refused
   (`c24_dict_insertion_order`, `c26_set_loop_order_free`, `c27_set_loop_order_dependent`).
+- ~~**A value whose type differs from the declared type.**~~ Decided: refused
+  (`docs/dev/semantic-contracts.md`). C conforms (`c116`-`c143`).
 - ~~**`break` and `continue`.**~~ C translates them, including inside `try` and `with` (`c43`, `c44`).
 - ~~**Operations that raise.**~~ Audited for C (`c46`-`c49`): `//`, `%`, `/`, `**`, indexing, list
   stores, dict keys, `pop`, `min`, `int()` raise as CPython does. The SIGFPE note in
@@ -35,6 +37,13 @@ These decisions apply to every backend. Settle them before C work fixes their be
    name are covered by `c17` (format specs), `c07`, `c18`, `c97`, `c98` (`with`), `c96` (two `for`
    clauses), `c99` (conversion flags) and `c94`, `c95` (`TypeVar`). The `generics` row is measured on
    subscripted annotations, which every fixture uses.
+   Type flow: `make test-c-matrix` (suite `flow`) stores each value type and form (literal, variable, call,
+   field, subscript, expression) in each slot type through 15 contexts, 1364 programs. Its first run
+   (2026-12-20) found 287 accepted programs that failed to build or printed wrong output, all where
+   the value's type differed from the slot's. None remain.
+   Operations: suite `ops` applies each operator, builtin and method to operands of each type and
+   form, 5500 programs. Its first run found 994 failing programs: ill-typed `str` operands, bool
+   bitwise results, `bool()`, bound f-strings, `len` of a literal, list comparison. None remain.
 4. **Zero known failures.** No `"c"` entries in `KNOWN_FAILURES` in `tests/test_compilation.py`.
    `tests/test_c_differential_probes.py` has an empty `KNOWN_FAILURES`.
 5. **Every C item in `TODO.md` is closed,** either fixed or turned into a validation refusal.
@@ -78,7 +87,8 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - Comprehensions over a `str.split()` result (`multigen_string_array_t*`) are refused.
 - `str` code points (`len`, index, slice, `find`), `split`, the `strip` family, `find`/`replace` arguments: fixed (`c22_str_code_points`).
 - `upper()`/`lower()`: fixed with tables generated from CPython (`c23_str_case_mapping`).
-- `print()` of containers printed an address: now refused; printing their repr is open.
+- ~~`print()` of containers printed an address.~~ Lists and dicts print their repr (`c161`, `c162`);
+  so do `str()` and f-strings of them (`c166`). Sets stay refused, as their order is not reproduced (`c163`).
 - `str.startswith` and the other missing string methods: list the gaps against
   the methods `supported_syntax.md` names.
 - Inheritance and `super()`: the validator accepts them, so either support or refuse them.
@@ -88,8 +98,11 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
   `RuntimeError` (`c25_dict_changed_during_iteration`).
 - ~~Containers of `bool` print `1`/`0`.~~ Refused (`c53_bool_in_container`); support is in `TODO.md`.
 - Dict methods other than `keys`/`values`/`items`, `del d[k]`, and comprehensions over a dict are refused.
-- Type gaps: a call to a function not yet converted is typed `int`; `f([1, 2])` to `list[float]`;
-  unannotated retyping keeps the first type.
+- Type gaps: unannotated retyping keeps the first type.
+  ~~`f([1, 2])` to `list[float]`~~ refused (`c116`).
+  ~~An expression of unknown type is typed `int`.~~ Refused; a call to a function defined later is typed
+  by its annotation (`c155`-`c157`, `c160`). A bare `list`, `dict` or `set` annotation holds `int` unless
+  a literal gives its type (`c158`, `c159`).
 - Reassigning a list parameter emits `a = {0};`.
 - ~~Names that collide with libc or runtime functions.~~ Renamed when bound (`c58_library_names`).
 - ~~Bare `raise` after a nested `try` re-raises the nested exception.~~ Fixed (`c57`).
@@ -134,8 +147,13 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | Gap | `c74` set operators | `TODO.md` |
 | Final | `c75` `and`/`or` over operands of different types | The result's type depends on its value |
 | ~~Gap~~ Fixed | `c93` method call on a list element | `c104` |
-| Final | `c107`-`c113` a change through one of two names for a list or instance | C copies the header or struct; see `aliasing.py` |
+| Final | `c107`-`c111` a change through one of two names for a list, dict or set | C copies the header; see `aliasing.py` |
+| ~~Final~~ Fixed | `c109`, `c112`, `c113` a change through one of two names for an instance | Instances are shared by pointer (`c167`) |
 | Gap | `c114` list or dict of class instances | It was typed as a list of int |
 | Final | `c115` parameter both mutated and rebound | Neither a copy nor an alias matches |
+| Final | `c116`-`c132`, `c136`-`c143` a value of another type than the declared one | Contract: `semantic-contracts.md` |
+| Gap | `c156` dict comprehension with float keys | `TODO.md` |
+| Gap | `c157` index of a call's result | `TODO.md` |
+| Gap | `c159` non-int element under a bare `list`, `dict` or `set` annotation | `TODO.md` |
 | Final | `c94`, `c95` `TypeVar` | Refused for every backend; use concrete types |
 | Final | `c96`-`c99` forms the row notes exclude | Two `for` clauses, `with` without `as` or with two managers, `!r` |

@@ -183,6 +183,19 @@ char* multigen_sprintf_string(const char* format, ...);
  */
 char* multigen_str_concat(const char* str1, const char* str2);
 
+// A growable string for building repr() text; data is heap-allocated and NUL-terminated once written.
+typedef struct {
+    char* data;
+    size_t len, cap;
+} multigen_sb_t;
+
+void multigen_sb_puts(multigen_sb_t* sb, const char* s);
+void multigen_sb_int(multigen_sb_t* sb, long long value);
+// Append Python's repr() of a str: quoted, with CPython's escapes.
+void multigen_sb_str_repr(multigen_sb_t* sb, const char* s);
+// Return the text, never NULL; the caller frees it.
+char* multigen_sb_finish(multigen_sb_t* sb);
+
 #ifdef __cplusplus
 }
 #endif

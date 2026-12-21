@@ -1,9 +1,10 @@
-"""Refuse programs whose result depends on two names sharing one list, dict, set or object.
+"""Refuse programs whose result depends on two names sharing one list, dict or set.
 
-Python binds names to objects; C copies a container's header or an instance's struct. A copy
-shares a list's buffer, so element stores agree, but a resize, a dict or set insertion, or a
-field store reaches one copy only. Where such a change can follow a binding that made a second
-name, the function is refused.
+Python binds names to objects; C copies a container's header. A copy shares a list's buffer, so
+element stores agree, but a resize or a dict or set insertion reaches one copy only. Where such a
+change can follow a binding that made a second name, the function is refused. Class instances are
+held by pointer, as Python holds them, so alias_kind never reports "struct" for them; the struct
+rules are kept for container fields (docs/dev/c-instances-and-container-fields.md, stage 2).
 
 A path names a value: `("xs",)`, `("self", "pos")`, `("rows", "[]")` for any element of rows.
 """

@@ -58,6 +58,31 @@ A result whose Python type the expression cannot hold stops the program the same
 non-integer power, which is complex; int `**` with a negative exponent, which is a float;
 `sum()` of an empty `list[float]`, which is the int `0`. Fixtures `c48`, `c49`, `c55`.
 
+## A value whose type differs from the declared type
+
+**Contract.** A value stored where the program declares a type must have that type; otherwise it
+is refused before code generation. `int`, `float`, `bool` and `str` are distinct: an int is not a
+float and a bool is not an int. `float(...)`, `int(...)` and the other conversions are accepted.
+The slots are a parameter, a return, an annotated or plain assignment, a field, a list or set
+element, a dict key or value, and an `append` or `add`. Containers compare by element type:
+a `list[int]` is not a `list[float]`.
+
+**Why refuse.** CPython does not convert the value: `x: float = 1` leaves `x` an int, and
+`print(x)` prints `1`. A typed target holds the declared type: C printed `1.0` for that int,
+`1` for `True` in an `int`, and `2` for `2.5` in an `int`. A `str` in an `int`, and most
+mismatched containers, failed to build; a `dict[str, int]` passed as `dict[str, float]` read
+its ints as floats.
+
+**Alternatives rejected.**
+
+- Converting to the declared type: prints what CPython does not.
+- A runtime value tagged with its type: every operation would branch on the tag.
+
+**Cost.** PEP 484 lets an int stand in for a float and a bool for an int, so some programs mypy
+accepts are refused: `total: float = 0` must become `total: float = 0.0`. Fixtures: `c116`-`c132`
+and `c136`-`c143` refused, `c133` accepted. `make test-c-matrix` crosses each value type with
+each slot type and storing context.
+
 ## Dict and set iteration order
 
 Dicts iterate in insertion order. A loop over a set is accepted only when its result

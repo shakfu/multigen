@@ -1,13 +1,15 @@
-"""Generate the C runtime's Unicode case tables from the running CPython.
+"""Generate the C runtime's Unicode tables from the running CPython.
 
-The C backend's str.upper() and str.lower() must match CPython's, so the tables
-are taken from CPython itself rather than from the Unicode data files:
+The C backend's str.upper(), str.lower() and repr() must match CPython's, so the
+tables are taken from CPython itself rather than from the Unicode data files:
 
 - Full case mappings: chr(c).upper() and chr(c).lower(), which may expand
   (U+00DF -> "SS").
 - The Cased and Case_Ignorable properties, which lower() uses for the
   final-sigma rule. CPython does not expose them, so they are measured
   through lower() itself (see _sigma_properties).
+- The code points from U+0080 that str.isprintable() rejects, which repr()
+  writes as an escape.
 
 Usage: python scripts/generate_c_unicode_case.py [output.h]
 """
@@ -66,6 +68,11 @@ def _sigma_properties() -> tuple[list[int], list[int]]:
     return cased, ignorable
 
 
+def _nonprintable() -> list[int]:
+    """Return the code points from U+0080 that repr() escapes; ASCII follows fixed rules."""
+    return [c for c in range(0x80, 0x110000) if _is_scalar(c) and not chr(c).isprintable()]
+
+
 def _ranges(points: list[int]) -> list[tuple[int, int]]:
     ranges: list[tuple[int, int]] = []
     for c in points:
@@ -117,6 +124,9 @@ def generate() -> str:
         *_emit_ranges("multigen_cased_ranges", _ranges(cased)),
         "",
         *_emit_ranges("multigen_case_ignorable_ranges", _ranges(ignorable)),
+        "",
+        "// Code points from U+0080 that repr() escapes (str.isprintable() is false).",
+        *_emit_ranges("multigen_nonprintable_ranges", _ranges(_nonprintable())),
         "",
         "#endif  // MGEN_UNICODE_CASE_H",
         "",

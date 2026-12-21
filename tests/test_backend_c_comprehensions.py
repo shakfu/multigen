@@ -416,7 +416,7 @@ def test_class_comprehension() -> list[Point]:
     return [Point(i, i * 2) for i in range(2)]
 """
         # The generated C declared vec_Point before struct Point, so it never built.
-        with pytest.raises(UnsupportedFeatureError, match="Lists of class instances"):
+        with pytest.raises(UnsupportedFeatureError, match="holds instances of the class 'Point'"):
             self.converter.convert_code(python_code)
 
     def test_mixed_comprehension_types(self):
@@ -464,7 +464,7 @@ def test_comprehensions_comprehensive():
     converter = MultiGenPythonToCConverter()
 
     python_code = """
-def process_data(n: int) -> dict:
+def process_data(n: int) -> dict[int, int]:
     # Create squares of even numbers
     squares: list = [x * x for x in range(n) if x % 2 == 0]
 

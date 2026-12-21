@@ -3,7 +3,7 @@ BENCHMARK_RESULTS_DIR := build/benchmark_results
 # Makefile for MultiGen development
 
 .PHONY: help install test test-unit test-integration test-translation \
-		test-py2c test-benchmark test-build test-memory-llvm test-c-sanitize clean lint lint-fix format format-check typecheck \
+		test-py2c test-benchmark test-build test-memory-llvm test-c-sanitize test-c-matrix clean lint lint-fix format format-check typecheck \
 		build docs docs-clean docs-serve docs-deploy docs-syntax capabilities unicode-tables benchmark benchmark-algorithms \
 		benchmark-data-structures benchmark-report benchmark-clean qa snap \
 		check check-dist publish-test publish
@@ -27,6 +27,7 @@ help:
 	@echo "  test-benchmark    Run performance benchmarks"
 	@echo "  test-memory-llvm  Run LLVM memory leak tests (AddressSanitizer)"
 	@echo "  test-c-sanitize   Run the C differential probes under ASan and UBSan"
+	@echo "  test-c-matrix     Generate C programs from crossed type tables and compare with CPython"
 	@echo "  test-coverage Run tests with coverage report"
 	@echo "  test-legacy   Display info about legacy unittest conversion"
 	@echo ""
@@ -57,7 +58,7 @@ help:
 	@echo "  docs          Build MkDocs documentation"
 	@echo "  docs-syntax   Regenerate docs/supported_syntax.md from the feature registry"
 	@echo "  capabilities  Re-measure what each backend supports"
-	@echo "  unicode-tables Regenerate the C runtime's case tables from this CPython"
+	@echo "  unicode-tables Regenerate the C runtime's Unicode tables from this CPython"
 	@echo "  check         Regenerate both and fail if either was stale (as CI does)"
 	@echo "  docs-clean    Clean documentation build"
 	@echo "  docs-serve    Serve documentation locally"
@@ -78,6 +79,9 @@ test-pytest:
 
 test-c-sanitize:
 	@MULTIGEN_SANITIZE=1 uv run pytest tests/test_c_differential_probes.py -k sanitizer_clean -v
+
+test-c-matrix:
+	@uv run python scripts/c_matrix.py
 
 test-unit:
 	@uv run pytest -m "unit" tests/ -v

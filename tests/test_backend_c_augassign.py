@@ -268,9 +268,9 @@ def adjust_point() -> Point:
         c_code = self.converter.convert_code(python_code)
 
         # Check object creation and attribute augmented assignment
-        assert "Point p = Point_new(5, 3);" in c_code
-        assert "p.x = multigen_add_int(p.x, 2);" in c_code
-        assert "p.y = multigen_mul_int(p.y, 3);" in c_code
+        assert "Point* p = Point_new(5, 3);" in c_code
+        assert "p->x = multigen_add_int(p->x, 2);" in c_code
+        assert "p->y = multigen_mul_int(p->y, 3);" in c_code
 
 
 class TestAugmentedAssignmentErrorHandling:

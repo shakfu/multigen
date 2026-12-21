@@ -83,6 +83,18 @@ int multigen_qsort_cmp_int(const void* a, const void* b);
 int multigen_qsort_cmp_double(const void* a, const void* b);
 
 /*
+ * A zeroed class instance on the heap. Instances are shared by pointer, as Python shares objects,
+ * and are not freed; see docs/dev/c-instances-and-container-fields.md.
+ */
+static inline void* multigen_new_instance(size_t size) {
+    void* obj = calloc(1, size);
+    if (!obj) {
+        abort();
+    }
+    return obj;
+}
+
+/*
  * Python int arithmetic on 64-bit ints. A result outside long long stops the
  * program through mgen_overflow; see docs/dev/semantic-contracts.md.
  */

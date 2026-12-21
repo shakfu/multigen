@@ -34,17 +34,13 @@ def convert(code: str) -> str:
             "'B' inherits from 'A'; inheritance is not supported",
         ),
         (
-            "class A:\n    def __init__(self) -> None:\n        self.n = 1\n\n"
-            "def f() -> bool:\n    return A() == A()\n",
-            "compares 'A' instances by identity",
+            "from typing import NamedTuple\n\nclass A(NamedTuple):\n    n: int\n\n"
+            "def f() -> bool:\n    return A(1) is A(1)\n",
+            "compares 'A' values by identity",
         ),
         ("import os\ndef f() -> int:\n    return os.getpid()\n", r"os.getpid\(\) is not supported"),
         ("import sys\ndef f() -> int:\n    return len(sys.argv)\n", "sys.argv is not supported"),
         ("from os.path import exists\n", "from os.path import exists is not supported"),
-        (
-            "def f() -> int:\n    rows: list[list[int]] = [[1]]\n    rows[0].append(2)\n    return 0\n",
-            r"rows\[0\].append\(\) is not supported",
-        ),
     ],
 )
 def test_refusals(code: str, message: str) -> None:

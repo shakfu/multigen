@@ -660,3 +660,69 @@ char* multigen_str_concat(const char* str1, const char* str2) {
 
     return result;
 }
+
+
+// ---- repr() text for printing containers ----
+
+static void sb_write(multigen_sb_t* sb, const char* s, size_t n) {
+    if (sb->len + n + 1 > sb->cap) {
+        size_t cap = sb->cap ? sb->cap : 64;
+        while (cap < sb->len + n + 1) {
+            cap *= 2;
+        }
+        char* data = realloc(sb->data, cap);
+        if (!data) {
+            abort();
+        }
+        sb->data = data;
+        sb->cap = cap;
+    }
+    memcpy(sb->data + sb->len, s, n);
+    sb->len += n;
+    sb->data[sb->len] = '\0';
+}
+
+void multigen_sb_puts(multigen_sb_t* sb, const char* s) {
+    sb_write(sb, s, strlen(s));
+}
+
+void multigen_sb_int(multigen_sb_t* sb, long long value) {
+    char buf[24];
+    sb_write(sb, buf, (size_t)snprintf(buf, sizeof buf, "%lld", value));
+}
+
+void multigen_sb_str_repr(multigen_sb_t* sb, const char* s) {
+    // CPython quotes with ' unless the text holds ' and no ".
+    char quote = strchr(s, '\'') && !strchr(s, '"') ? '"' : '\'';
+    sb_write(sb, &quote, 1);
+    for (const char* p = s; *p;) {
+        unsigned c;
+        size_t n = utf8_decode(p, &c);
+        char buf[12];
+        if (c == (unsigned char)quote || c == '\\') {
+            buf[0] = '\\';
+            buf[1] = (char)c;
+            sb_write(sb, buf, 2);
+        } else if (c == '\t' || c == '\n' || c == '\r') {
+            sb_write(sb, c == '\t' ? "\\t" : c == '\n' ? "\\n" : "\\r", 2);
+        } else if (c < 0x20 || c == 0x7F) {
+            sb_write(sb, buf, (size_t)snprintf(buf, sizeof buf, "\\x%02x", c));
+        } else if (c >= 0x80 && in_ranges(multigen_nonprintable_ranges, MGEN_COUNT(multigen_nonprintable_ranges), c)) {
+            int k = c <= 0xFF     ? snprintf(buf, sizeof buf, "\\x%02x", c)
+                    : c <= 0xFFFF ? snprintf(buf, sizeof buf, "\\u%04x", c)
+                                  : snprintf(buf, sizeof buf, "\\U%08x", c);
+            sb_write(sb, buf, (size_t)k);
+        } else {
+            sb_write(sb, p, n);
+        }
+        p += n;
+    }
+    sb_write(sb, &quote, 1);
+}
+
+char* multigen_sb_finish(multigen_sb_t* sb) {
+    if (!sb->data) {
+        sb_write(sb, "", 0);
+    }
+    return sb->data;
+}

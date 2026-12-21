@@ -30,7 +30,7 @@ class Point:
         assert "} Point;" in c_code
 
         # Check constructor
-        assert "Point Point_new(long long x, long long y)" in c_code
+        assert "Point* Point_new(long long x, long long y)" in c_code
         assert "self->x = x;" in c_code
         assert "self->y = y;" in c_code
         assert "return obj;" in c_code
@@ -56,7 +56,7 @@ class Calculator:
         assert "long long value;" in c_code
 
         # Check constructor
-        assert "Calculator Calculator_new(long long initial)" in c_code
+        assert "Calculator* Calculator_new(long long initial)" in c_code
         assert "self->value = initial;" in c_code
 
         # Check methods
@@ -84,7 +84,7 @@ class Empty:
         assert "char _dummy;" in c_code
 
         # Check constructor
-        assert "Empty Empty_new(void)" in c_code
+        assert "Empty* Empty_new(void)" in c_code
 
         # Check method
         assert "long long Empty_do_nothing(Empty* self)" in c_code
@@ -124,11 +124,11 @@ def test_counter() -> int:
         c_code = self.converter.convert_code(python_code)
 
         # Check variable declaration and initialization
-        assert "Counter c = Counter_new(5);" in c_code
+        assert "Counter* c = Counter_new(5);" in c_code
 
         # Check method call conversion
         # Should be Counter_increment(&c)
-        assert "Counter_increment(&c)" in c_code
+        assert "Counter_increment(c)" in c_code
 
 
 class TestPy2COOPTypeInference:
@@ -255,15 +255,15 @@ def create_circle() -> Circle:
 
         # Check Point class
         assert "typedef struct Point {" in c_code
-        assert "Point Point_new(long long x, long long y)" in c_code
+        assert "Point* Point_new(long long x, long long y)" in c_code
 
         # Check Circle class with Point member
         assert "typedef struct Circle {" in c_code
-        assert "Point center;" in c_code
+        assert "Point* center;" in c_code
         assert "long long radius;" in c_code
 
         # Check function usage
-        assert "Point p = Point_new(3, 4);" in c_code
+        assert "Point* p = Point_new(3, 4);" in c_code
         assert "return Circle_new(p, 5);" in c_code
 
 
@@ -380,7 +380,7 @@ class TypeTest:
 
     c_code = converter.convert_code(python_code)
     assert f"{c_type} value;" in c_code
-    assert f"TypeTest TypeTest_new({c_type} value)" in c_code
+    assert f"TypeTest* TypeTest_new({c_type} value)" in c_code
 
 
 # Integration test

@@ -156,12 +156,21 @@ def test_bool(x: int) -> bool:
     def test_len_function(self):
         """Test len() function conversion."""
         python_code = """
-def test_len(arr):
+def test_len(arr: list[int]) -> int:
     return len(arr)
 """
         c_code = self.converter.convert_code(python_code)
 
         assert "vec_int_size" in c_code
+
+    def test_len_of_unknown_type_is_refused(self):
+        """len() of a name with no type was guessed to be a list[int]."""
+        python_code = """
+def test_len(arr):
+    return len(arr)
+"""
+        with pytest.raises(UnsupportedFeatureError, match="its type is unknown"):
+            self.converter.convert_code(python_code)
 
 
 class TestPy2CTypeInference:
@@ -246,7 +255,7 @@ def paren_test(a: int, b: int, c: int) -> int:
     def test_division_operations(self):
         """Test division operations."""
         python_code = """
-def div_test(a: int, b: int) -> int:
+def div_test(a: int, b: int) -> float:
     return a / b
 """
         c_code = self.converter.convert_code(python_code)
@@ -337,7 +346,7 @@ def test_operator_conversion(python_op, c_op):
     converter = MultiGenPythonToCConverter()
 
     python_code = f"""
-def test_op(a: int, b: int) -> int:
+def test_op(a: int, b: int) -> bool:
     return a {python_op} b
 """
 
@@ -362,8 +371,9 @@ def test_int_helper_operator_conversion(python_op, helper):
     """Int // and % floor like Python; + - * << >> stop on a result beyond 64 bits; / raises on zero."""
     converter = MultiGenPythonToCConverter()
 
+    result = "float" if python_op == "/" else "int"
     python_code = f"""
-def test_op(a: int, b: int) -> int:
+def test_op(a: int, b: int) -> {result}:
     return a {python_op} b
 """
 

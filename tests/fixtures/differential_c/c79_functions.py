@@ -52,7 +52,7 @@ def main() -> int:
     print(total(xs))
     mutate(xs)
     print(len(xs), xs[0], xs[3], total(xs))
-    print(scale(2.0, 3), scale(1.5, 1.5))
+    print(scale(2.0, 3.0), scale(1.5, 1.5))
     nothing()
     print(total([4, 5]), fib(fib(5)))
     return 0
