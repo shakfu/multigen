@@ -1,7 +1,9 @@
 # C: container fields and lists of class instances
 
 Status: option B chosen, 2026-12-21. Stage 1 (instances by reference) is done: `c109`, `c112`
-and `c113` are accepted, `c167` and `c168` check the shared forms. Stages 2 and 3 are open.
+and `c113` are accepted, `c167` and `c168` check the shared forms. Stage 2 (container fields) is
+done: `c169`-`c171` check field operations, and `c172`-`c176` the refused aliasing forms; see
+"Stage 2 notes". Stage 3 is open.
 
 ## Problem
 
@@ -86,6 +88,20 @@ B, staged:
 
 C stays a separate decision, taken when the remaining aliasing refusals are measured against
 real programs.
+
+## Stage 2 notes
+
+- A container field must be annotated. Its header is in the heap instance, so every name for the
+  instance reaches one list.
+- A field can still be copied: `ys = b.items`, `return self.items`, a constructor storing its
+  argument. The alias check treats a field as a path under its instance. A method or function
+  that resizes a field counts as changing the instance; `_mutated_struct_params` records it.
+- A capture event (a call that may store or return an argument) adds the container fields of
+  each instance among its sources. It does so only when two sources reach containers; otherwise
+  every `b.first()` would mark `b`'s fields as aliases of each other.
+- A NamedTuple is a C value, so a container field in one is refused (`c173`).
+- `f(xs, xs)` passed a pointer and a copied header for one list. This predates stage 2. A call
+  is refused when a copied argument overlaps another argument the callee changes (`c174`, `c175`).
 
 ## Freeing instances
 

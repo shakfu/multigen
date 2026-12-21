@@ -3,8 +3,8 @@
 Python binds names to objects; C copies a container's header. A copy shares a list's buffer, so
 element stores agree, but a resize or a dict or set insertion reaches one copy only. Where such a
 change can follow a binding that made a second name, the function is refused. Class instances are
-held by pointer, as Python holds them, so alias_kind never reports "struct" for them; the struct
-rules are kept for container fields (docs/dev/c-instances-and-container-fields.md, stage 2).
+held by pointer, as Python holds them, so an instance is never a second name itself; a container
+field of one is, and a method or function that changes the instance may change that field.
 
 A path names a value: `("xs",)`, `("self", "pos")`, `("rows", "[]")` for any element of rows.
 """
@@ -44,6 +44,14 @@ class AliasTypes(Protocol):
         """Report whether the callee may return or store one of its arguments or its receiver."""
         ...
 
+    def instance_fields(self, path: Path) -> list[Path]:
+        """Return the paths of the container fields an instance path reaches, else []."""
+        ...
+
+    def changed_instances(self, call: ast.Call) -> set[int]:
+        """Return the positions of instance arguments the callee may change; -1 is the receiver."""
+        ...
+
 
 def path_of(expr: ast.expr) -> Path | None:
     """Return the path an expression reads, or None if it builds a new value."""
@@ -80,6 +88,9 @@ class _Event:
 
 def refuse_aliasing(function: ast.FunctionDef, types: AliasTypes) -> None:
     """Raise UnsupportedFeatureError where a change through one name would miss another that Python shares."""
+    for call in ast.walk(function):
+        if isinstance(call, ast.Call):
+            _refuse_shared_arguments(call, types)
     blocks = _block_index(function)
     for event in _events(function, types):
         live = {path for path in event.paths if types.alias_kind(path)}
@@ -94,6 +105,41 @@ def refuse_aliasing(function: ast.FunctionDef, types: AliasTypes) -> None:
                     f"line {event.anchor.lineno} gave a second name; C copies it, so the other name "
                     "would not see the change. Copy it explicitly or use one name"
                 )
+
+
+def _refuse_shared_arguments(call: ast.Call, types: AliasTypes) -> None:
+    """Refuse a call passing one object in two argument positions when the callee changes either.
+
+    The callee sees two C values: a pointer it changes through, and a header copied before the change.
+    """
+    by_pointer = types.mutating_positions(call)
+    changed = types.changed_instances(call) | by_pointer
+    if not changed:
+        return
+    given: list[tuple[int, ast.expr]] = list(enumerate(call.args))
+    if isinstance(call.func, ast.Attribute):
+        given.append((-1, call.func.value))
+    reach: dict[int, set[Path]] = {}
+    copied: set[int] = set()
+    for position, arg in given:
+        path = path_of(arg)
+        if path is not None:
+            reach[position] = {p for p in (path, *types.instance_fields(path)) if types.alias_kind(p)}
+            if types.alias_kind(path) and position not in by_pointer:
+                copied.add(position)
+    for i, first in reach.items():
+        for j, second in reach.items():
+            if i != j and i in changed and j in copied and any(_overlap(a, b) for a in first for b in second):
+                raise UnsupportedFeatureError(
+                    f"line {call.lineno}: {ast.unparse(call)} passes one object twice, and the callee changes it; "
+                    "C copies one of the two, which would not see the change. Pass it once"
+                )
+
+
+def _overlap(first: Path, second: Path) -> bool:
+    """Report whether one path names a value inside, or equal to, the other's."""
+    shorter = min(len(first), len(second))
+    return first[:shorter] == second[:shorter]
 
 
 def _alias_sources(expr: ast.expr, types: AliasTypes) -> Iterator[tuple[Path, ast.expr]]:
@@ -119,13 +165,21 @@ def _events(function: ast.FunctionDef, types: AliasTypes) -> Iterator[_Event]:
                             "which C would copy; build new ones in it instead"
                         )
             if isinstance(comp, ast.Call) and types.call_captures(comp):
-                paths = {p for arg in comp.args for p, _ in _alias_sources(arg, types)}
-                paths |= {(*p, ELEMENT) for p in set(paths)}
+                sources = [p for arg in comp.args for p, _ in _alias_sources(arg, types)]
                 if isinstance(comp.func, ast.Attribute) and (receiver := path_of(comp.func.value)) is not None:
-                    paths |= {receiver, (*receiver, ELEMENT)}
+                    sources.append(receiver)
                 bound = _assigned_name(stmt, comp)
                 if bound is not None:
-                    paths |= {(bound,), (bound, ELEMENT)}
+                    sources.append((bound,))
+                paths = {p for source in sources for p in (source, (*source, ELEMENT))}
+                # A captured value may be stored in, or read from, a container field of another source.
+                fields = [{p for p in types.instance_fields(source) if types.alias_kind(p)} for source in sources]
+                reached = [
+                    bool(group or types.alias_kind(source) or types.alias_kind((*source, ELEMENT)))
+                    for source, group in zip(sources, fields)
+                ]
+                if sum(reached) >= 2:
+                    paths |= set().union(*fields)
                 yield _Event(paths, stmt, kills=False)
             if (
                 isinstance(comp, ast.Call)
@@ -275,7 +329,15 @@ def _changes(node: ast.AST, path: Path, types: AliasTypes) -> bool:
     def touches(other: Path | None) -> bool:
         return other is not None and (other[: len(path)] == path or path[: len(other)] == other)
 
+    def holds(instance: Path | None) -> bool:
+        return instance is not None and len(instance) < len(path) and path[: len(instance)] == instance
+
     if isinstance(node, ast.Call):
+        changed = types.changed_instances(node)
+        if not struct and isinstance(node.func, ast.Attribute) and -1 in changed and holds(path_of(node.func.value)):
+            return True
+        if not struct and any(holds(path_of(node.args[i])) for i in changed if 0 <= i < len(node.args)):
+            return True
         if isinstance(node.func, ast.Attribute):
             receiver = path_of(node.func.value)
             if receiver is not None:
