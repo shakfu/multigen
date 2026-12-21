@@ -81,6 +81,8 @@ char* multigen_chr(long long code);
  */
 int multigen_qsort_cmp_int(const void* a, const void* b);
 int multigen_qsort_cmp_double(const void* a, const void* b);
+/* Orders `const char*` elements; strcmp on UTF-8 gives Python's code point order. */
+int multigen_qsort_cmp_str(const void* a, const void* b);
 
 /*
  * A zeroed class instance on the heap. Instances are shared by pointer, as Python shares objects,

@@ -295,6 +295,10 @@ int multigen_qsort_cmp_double(const void* a, const void* b) {
     return (x > y) - (x < y);
 }
 
+int multigen_qsort_cmp_str(const void* a, const void* b) {
+    return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
 /**
  * Python min() and max() implementations
  */

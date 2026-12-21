@@ -132,6 +132,10 @@ def _canonical_type(c_type: str) -> str:
     return c_type
 
 
+# Builtins with no side effects: evaluating one twice gives the same value.
+_PURE_BUILTINS = frozenset({"len", "abs", "min", "max", "ord"})
+
+
 def _python_type(c_type: str) -> str:
     """Return the Python spelling of a converter type, for diagnostics."""
     c_type = _canonical_type(c_type)
@@ -182,6 +186,70 @@ _C_KEYWORDS = frozenset(
     "alignas alignof bool constexpr false nullptr static_assert thread_local true typeof typeof_unqual".split()
 )
 _PYTHON_TYPE_KEYWORDS = frozenset({"int", "float", "bool"})
+
+
+_CONSUMERS = frozenset({"sum", "min", "max", "sorted"})
+
+
+def _refuse_generator_contexts(tree: ast.Module) -> None:
+    """Refuse a generator expression that is not the one argument of sum, min, max or sorted.
+
+    C builds a list in its place. Those four consume every element, so the list gives Python's result;
+    len(), truth, printing and short-circuiting any() and all() would not.
+    """
+    consumed = {
+        id(node.args[0])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in _CONSUMERS
+        and len(node.args) == 1
+        and not node.keywords
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.GeneratorExp) and id(node) not in consumed:
+            raise UnsupportedFeatureError(
+                f"Generator expression {ast.unparse(node)} is only supported as the argument of "
+                "sum(), min(), max() or sorted(); use a list comprehension",
+                SourceLocation.from_ast_node(node),
+            )
+
+
+_VIEW_METHODS = frozenset({"keys", "values", "items"})
+
+
+def _hoist_loop_calls(tree: ast.Module) -> None:
+    """Bind a call a `for` loop iterates over to a name first, so the loop and the alias check see a variable.
+
+    A generator function is left alone: C collects it eagerly, which would run its side effects before the loop's.
+    """
+    generators = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+        and any(isinstance(inner, (ast.Yield, ast.YieldFrom)) for inner in ast.walk(node))
+    }
+    count = 0
+    for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(node, field, None)
+            if not isinstance(block, list):
+                continue
+            hoisted: list[ast.stmt] = []
+            for stmt in block:
+                call = stmt.iter if isinstance(stmt, ast.For) else None
+                if (
+                    isinstance(call, ast.Call)
+                    and not (isinstance(call.func, ast.Name) and call.func.id in ("range", *generators))
+                    and not (isinstance(call.func, ast.Attribute) and call.func.attr in _VIEW_METHODS)
+                ):
+                    assert isinstance(stmt, ast.For)
+                    name = f"__mgen_loop{count or ''}"
+                    count += 1
+                    hoisted.append(ast.copy_location(ast.Assign([ast.Name(name, ast.Store())], call), call))
+                    stmt.iter = ast.copy_location(ast.Name(name, ast.Load()), call)
+                hoisted.append(stmt)
+            block[:] = hoisted
 
 
 def _rename_c_keywords(tree: ast.Module) -> None:
@@ -974,8 +1042,10 @@ class MultiGenPythonToCConverter:
         """Convert Python source code to C code."""
         try:
             tree = ast.parse(source_code)
+            _refuse_generator_contexts(tree)
             tree = normalize_ast(tree)
             _rename_c_keywords(tree)
+            _hoist_loop_calls(tree)
             return self._convert_module(tree)
         except (UnsupportedFeatureError, TypeMappingError):
             # Re-raise our specific exceptions without wrapping
@@ -2086,8 +2156,9 @@ class MultiGenPythonToCConverter:
                 _refuse_unsupported_map(inferred_type)
                 self.variable_context[var_name] = inferred_type
                 if found := _str_map(inferred_type):
-                    # String-keyed maps are the runtime's map, held by pointer.
-                    declaration = f"{found[0]}_t* {var_name} = {found[0]}_new();"
+                    # String-keyed maps are the runtime's map, held by pointer; only `{}` builds a new one.
+                    fresh = value_expr == "{0}"
+                    declaration = f"{found[0]}_t* {var_name} = {f'{found[0]}_new()' if fresh else value_expr};"
                 else:
                     declaration = f"{inferred_type} {var_name} = {value_expr};"
                 if var_name in self._hoist:
@@ -2303,6 +2374,8 @@ class MultiGenPythonToCConverter:
         """Convert augmented assignment (+=, -=, etc.) to C syntax."""
         if isinstance(stmt.target, ast.Name) and stmt.target.id not in self.variable_context:
             raise TypeMappingError(f"Variable '{stmt.target.id}' must be declared before augmented assignment")
+        if isinstance(stmt.target, ast.Subscript):
+            return self._augment_subscript(stmt, stmt.target)
         if isinstance(stmt.target, (ast.Name, ast.Attribute)):
             loaded = ast.Name(stmt.target.id, ast.Load()) if isinstance(stmt.target, ast.Name) else stmt.target
             target_type = self._value_type(loaded)
@@ -2378,6 +2451,40 @@ class MultiGenPythonToCConverter:
 
         else:
             raise UnsupportedFeatureError("Only simple variable and attribute augmented assignments supported")
+
+    def _augment_subscript(self, stmt: ast.AugAssign, target: ast.Subscript) -> str:
+        """Convert `t[k] op= v` to a store of `old op v`, with `old = t[k]` read before `v`, as Python does."""
+        shown = ast.unparse(stmt)
+
+        def calls(node: ast.expr) -> bool:
+            return any(
+                isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in _PURE_BUILTINS)
+                for n in ast.walk(node)
+            )
+
+        # C evaluates the container and key twice: to read, and to store after the value.
+        if calls(target):
+            raise UnsupportedFeatureError(f"{shown}: bind the container and key to variables first")
+        plain = isinstance(target.value, ast.Name) and isinstance(target.slice, (ast.Name, ast.Constant))
+        if not plain and calls(stmt.value):
+            # The call could change a field or row the target names, which Python read before it.
+            raise UnsupportedFeatureError(f"{shown}: bind the right side to a variable first")
+        load = ast.copy_location(ast.Subscript(target.value, target.slice, ast.Load()), target)
+        c_type = self._subscript_c_type(load) or ""
+        if not c_type or _is_container_type(c_type):
+            raise UnsupportedFeatureError(f"{shown} is not supported on a {_python_type(c_type) or 'value'} element")
+        old = self._generate_temp_var_name("old")
+        value = ast.copy_location(ast.BinOp(ast.Name(old, ast.Load()), stmt.op, stmt.value), stmt)
+        store = ast.copy_location(ast.Assign([target], value), stmt)
+        read = self._convert_expression(load)
+        self.variable_context[old] = c_type
+        try:
+            return f"{{ {c_type} {old} = {read}; {self._convert_assignment(store)} }}"
+        except UnsupportedFeatureError as error:
+            # Name the user's subscript in the diagnostic, not the temporary.
+            raise UnsupportedFeatureError(str(error).replace(old, ast.unparse(load))) from error
+        finally:
+            del self.variable_context[old]
 
     def _convert_expression(self, expr: ast.expr) -> str:
         """Convert Python expression to C expression."""
@@ -3109,12 +3216,8 @@ class MultiGenPythonToCConverter:
                     return self._convert_print_call(expr.args, args, expr.keywords)
                 if func_name == "bool" and len(expr.args) == 1:
                     held = _canonical_type(self._value_type(expr.args[0]))
-                    if held == "double":
-                        return f"({args[0]} != 0.0)"
-                    if held == "char*":
-                        return f"(({args[0]})[0] != '\\0')"
                     if held not in ("int", "bool"):
-                        raise UnsupportedFeatureError(f"bool() of {ast.unparse(expr.args[0])} is not supported")
+                        return self._truth_of(args[0], held, expr.args[0])
                 if func_name == "len" and len(expr.args) == 1 and self._is_string_type(expr.args[0]):
                     # Any str expression, not only a typed local; Python counts code points.
                     return f"multigen_str_len({args[0]})"
@@ -3210,12 +3313,24 @@ class MultiGenPythonToCConverter:
         if func_name == "round":
             # libc round() rounds half away from zero; Python rounds half to even.
             return f"multigen_round({args[0]})" if self._is_float_expr(arg) else f"({args[0]})"
-        vec_type = self._held_type(arg) if isinstance(arg, (ast.Name, ast.Attribute)) else None
-        if vec_type not in ("vec_int", "vec_double"):
-            raise UnsupportedFeatureError("sorted() is only supported on a list[int] or list[float] variable or field")
+        vec_type, source, bind = self._list_arg(arg, args[0])
+        if vec_type not in ("vec_int", "vec_double", "vec_cstr"):
+            raise UnsupportedFeatureError("sorted() is only supported on a list[int], list[float] or list[str]")
         result = self._generate_temp_var_name("sorted")
+        if vec_type == "vec_cstr":
+            # Sort pointers to the strings, then copy them: strcmp on UTF-8 orders by code point, as Python does.
+            n, at, refs = (self._generate_temp_var_name(name) for name in ("count", "idx", "refs"))
+            return (
+                f"({{ {bind}size_t {n} = vec_cstr_size(&{source}); "
+                f"const char** {refs} = malloc(({n} ? {n} : 1) * sizeof *{refs}); "
+                f"for (size_t {at} = 0; {at} < {n}; {at}++) {refs}[{at}] = cstr_str(vec_cstr_at(&{source}, {at})); "
+                f"if ({n} > 1) qsort({refs}, {n}, sizeof *{refs}, multigen_qsort_cmp_str); "
+                f"vec_cstr {result} = {{0}}; "
+                f"for (size_t {at} = 0; {at} < {n}; {at}++) vec_cstr_push(&{result}, cstr_from({refs}[{at}])); "
+                f"free({refs}); {result}; }})"
+            )
         return (
-            f"({{ {vec_type} {result} = {vec_type}_clone({args[0]}); "
+            f"({{ {bind}{vec_type} {result} = {vec_type}_clone({source}); "
             f"if ({vec_type}_size(&{result}) > 1) qsort({result}.data, (size_t){vec_type}_size(&{result}), "
             f"sizeof *{result}.data, multigen_qsort_cmp_{_ELEMENT_OF_CONTAINER[vec_type]}); {result}; }})"
         )
@@ -3275,9 +3390,7 @@ class MultiGenPythonToCConverter:
         if expr.keywords or not args or (func_name == "sum" and len(args) != 1):
             return None
         if len(args) == 1:
-            arg = args[0]
-            vec_type = self._held_type(arg) if isinstance(arg, (ast.Name, ast.Attribute)) else ""
-            return self._REDUCTION_ELEMENTS.get(vec_type)
+            return self._REDUCTION_ELEMENTS.get(self._list_arg(args[0], "")[0])
         # Python returns the winning argument itself, so int and float operands cannot share a C type.
         if any(self._is_bool_expr(arg) for arg in args):
             return None
@@ -3292,7 +3405,7 @@ class MultiGenPythonToCConverter:
         c_type = self._reduction_type(func_name, expr)
         if c_type is None:
             raise UnsupportedFeatureError(
-                f"{ast.unparse(expr)} is not supported: {func_name}() takes a list[int] or list[float] variable or field"
+                f"{ast.unparse(expr)} is not supported: {func_name}() takes a list[int] or list[float]"
                 + ("" if func_name == "sum" else ", or two or more int or float arguments of one type")
             )
         result = self._generate_temp_var_name(func_name)
@@ -3303,20 +3416,20 @@ class MultiGenPythonToCConverter:
                 f" {value} = {arg}; if ({value} {compare} {result}) {result} = {value};" for arg in args[1:]
             )
             return f"({{ {c_type} {result} = {args[0]}; {c_type} {value};{steps} {result}; }})"
-        vec_type = self._held_type(expr.args[0])
-        container, index = args[0], self._generate_temp_var_name("idx")
+        vec_type, container, bind = self._list_arg(expr.args[0], args[0])
+        index = self._generate_temp_var_name("idx")
         size = f"{vec_type}_size(&{container})"
         item = f"*{vec_type}_at(&{container}, {index})"
         if func_name == "sum" and c_type == "double":
-            return f"multigen_sum_float_array({container}.data, {size})"
+            return f"({{ {bind}multigen_sum_float_array({container}.data, {size}); }})"
         if func_name == "sum":
             step = f"multigen_add_int({result}, {item})"
             return (
-                f"({{ {c_type} {result} = 0; for (size_t {index} = 0; {index} < {size}; {index}++) "
+                f"({{ {bind}{c_type} {result} = 0; for (size_t {index} = 0; {index} < {size}; {index}++) "
                 f"{result} = {step}; {result}; }})"
             )
         return (
-            f'({{ if ({size} == 0) MGEN_RAISE(MGEN_ERROR_VALUE, "{func_name}() iterable argument is empty"); '
+            f'({{ {bind}if ({size} == 0) MGEN_RAISE(MGEN_ERROR_VALUE, "{func_name}() iterable argument is empty"); '
             f"{c_type} {result} = *{vec_type}_at(&{container}, 0); "
             f"for (size_t {index} = 1; {index} < {size}; {index}++) "
             f"if ({item} {compare} {result}) {result} = {item}; {result}; }})"
@@ -3515,6 +3628,8 @@ class MultiGenPythonToCConverter:
             if held.startswith("map_") or _str_map(held):
                 if method_name == "get":
                     return self._convert_dict_get(expr, obj, held, args)
+                if method_name in ("keys", "values"):
+                    return self._convert_dict_view(expr, obj_expr)
                 raise UnsupportedFeatureError(f"dict.{method_name}() is not supported")
             if isinstance(obj_expr, ast.Name) and obj_expr.id in self._closed_files:
                 raise UnsupportedFeatureError(
@@ -3960,6 +4075,8 @@ class MultiGenPythonToCConverter:
                     return "bool"
                 elif method_name in ("find", "count") and self._is_string_type(expr.func.value):
                     return "int"
+                elif view := self._view_type(expr):
+                    return view
                 elif (
                     method_name == "get"
                     and len(expr.args) == 2
@@ -3999,8 +4116,8 @@ class MultiGenPythonToCConverter:
                     return f"{func_name}*" if func_name in self._shared_classes else func_name
                 elif func_name in ("min", "max", "sum"):
                     return self._reduction_type(func_name, expr)
-                elif func_name == "sorted" and expr.args and isinstance(expr.args[0], (ast.Name, ast.Attribute)):
-                    return self._held_type(expr.args[0]) or None
+                elif func_name == "sorted" and expr.args:
+                    return self._list_arg(expr.args[0], "")[0] or None
                 # Check if we know this function's return type
                 elif func_name in self.function_return_types:
                     return self.function_return_types[func_name]
@@ -4456,6 +4573,42 @@ class MultiGenPythonToCConverter:
         if len(parts) == 2 and all(p in ("int", "double", "bool") for p in parts):
             return parts[0], parts[1]
         return None
+
+    def _view_type(self, expr: ast.expr) -> str | None:
+        """Return the list type `d.keys()` or `d.values()` builds, else None."""
+        if not (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Attribute)
+            and expr.func.attr in ("keys", "values")
+            and not expr.args
+            and not expr.keywords
+            and (types := self._dict_entry_types(self._held_type(expr.func.value)))
+        ):
+            return None
+        return _VEC_OF_ELEMENT.get(types[0] if expr.func.attr == "keys" else types[1])
+
+    def _convert_dict_view(self, expr: ast.Call, dict_expr: ast.expr) -> str:
+        """Convert `d.keys()` or `d.values()` used as a value to a new list, in insertion order."""
+        vec_type = self._view_type(expr)
+        if vec_type is None or not isinstance(expr.func, ast.Attribute):
+            raise UnsupportedFeatureError(f"{ast.unparse(expr)} is not supported")
+        self._used_containers.add(vec_type)
+        header, key_read, value_read, _, _ = self._dict_loop(dict_expr)
+        read = key_read if expr.func.attr == "keys" else value_read
+        if vec_type in _CSTR_CONTAINERS:
+            read = f"cstr_from({read})"
+        result = self._generate_temp_var_name("view")
+        return f"({{ {vec_type} {result} = {{0}}; {header} {vec_type}_push(&{result}, {read}); {result}; }})"
+
+    def _list_arg(self, arg: ast.expr, c_arg: str) -> tuple[str, str, str]:
+        """Return (list type, C lvalue, declaration) for a list argument; an expression is bound to a temporary."""
+        if isinstance(arg, (ast.Name, ast.Attribute)):
+            return self._held_type(arg), c_arg, ""
+        vec_type = self._known_type(arg) or ""
+        if not vec_type.startswith("vec_") or vec_type.endswith("*"):
+            return "", c_arg, ""
+        held = self._generate_temp_var_name("list")
+        return vec_type, held, f"{vec_type} {held} = {c_arg}; "
 
     def _convert_dict_get(self, expr: ast.Call, obj: str, map_type: str, args: list[str]) -> str:
         """Convert `d.get(key, default)`; the default is evaluated whether or not the key is present, as in Python."""

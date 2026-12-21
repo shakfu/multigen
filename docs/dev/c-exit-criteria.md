@@ -153,6 +153,9 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | Final | `c172`, `c176` a container field changed through one of two names | As `c107`-`c111`; see `aliasing.py` |
 | Final | `c173` container field of a NamedTuple | C copies NamedTuples; use a class or dataclass |
 | Final | `c174`, `c175` one container passed as two arguments to a callee that changes it | One argument is a copy |
+| Final | `c178`, `c179` `t[k] op= v` whose key calls a function, or whose right side calls one when the target goes through a field or row | C evaluates the target twice; bind it to a variable |
+| Final | `c181` loop over a returned field that the body resizes | As `c107`-`c111` |
+| Final | `c187`, `c188` generator expression outside `sum`, `min`, `max`, `sorted` | C builds a list; use a list comprehension |
 | Final | `c115` parameter both mutated and rebound | Neither a copy nor an alias matches |
 | Final | `c116`-`c132`, `c136`-`c143` a value of another type than the declared one | Contract: `semantic-contracts.md` |
 | Gap | `c156` dict comprehension with float keys | `TODO.md` |

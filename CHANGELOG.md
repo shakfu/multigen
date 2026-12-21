@@ -24,6 +24,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 
+- **C accepts six common forms it refused.** `make test-c-matrix` now crosses `t[k] += v` and `xs[-1]` with every value type and form.
+  - `t[k] op= v` on list, dict, nested and field elements (`c177`). Python reads `t[k]` before it evaluates `v`, and C does too. C writes the container and key twice, so a key that calls a function is refused. So is a right side that calls a function when the target goes through a field or a row, which the call could change (`c178`, `c179`). `t[k] /= v` stays refused by the shared validator.
+  - `for x in f(...)` (`c180`). The call is bound to a name first, so the alias check sees a returned field resized in the body (`c181`). A generator function's call stays refused: C collects it before the loop runs, which would reorder side effects.
+  - A literal negative index, `xs[-1]`, in the `c` profile only (`c182`).
+  - `d.keys()` and `d.values()` as values; `min`, `max`, `sum` and `sorted` over any list expression; `sorted()` of a `list[str]`, in code point order (`c183`).
+  - `bool()` of a list, dict or set (`c184`).
+  - A generator expression as the one argument of `sum`, `min`, `max` or `sorted` (`c186`). C builds a list in its place, so other uses are refused: Python's `len()` of a generator raises, and an empty generator is true (`c187`, `c188`).
+
 - **C prints lists and dicts.** `print()`, `str()` and f-strings of a list or dict give CPython's repr, nested lists included (`c161`, `c162`, `c166`). A str element is quoted and escaped as `repr()` does, using a table of non-printable code points generated from CPython; `tests/test_c_str_repr.py` checks every code point. print() evaluates all its arguments before formatting any, so `print(xs, grow(xs))` shows the grown list. Printing a set is refused: CPython's set order is not reproduced (`c163`).
 
 - **C `dict.get(key, default)`** (`c164`). The default is evaluated whether or not the key is present, as Python evaluates arguments. `d.get(key)` without a default is refused: its `None` does not fit an int or float value (`c165`).
@@ -139,6 +147,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
   The model over-approximates: an untracked value is a fresh symbol, a loop havocs what its body changes, and a list passed to a call or stored in a container has an unknown length. DISPROVED now means the access fails on every execution that reaches it. An access that fails only for some inputs (`a[i]` with unconstrained parameters) is UNKNOWN, since the caller may exclude those inputs. Without this rule every parameter-indexed access would be reported unsafe.
 
 ### Fixed
+
+- **C kept the call out of an unannotated `m = f()` that returns a `dict[str, V]`.** It declared a new empty map, so `print(m)` printed `{}` (`c185`).
 
 - **C refuses a value whose type differs from the declared type.** CPython keeps the value's type: `x: float = 1` prints `1`, where C printed `1.0`. `True` in an `int` printed `1`, and `2.5` in an `int` printed `2`. A `str` in an `int` slot failed to build. `mean([1, 2])` to a `list[float]` parameter failed to build, and a `dict[str, int]` passed as `dict[str, float]` read its ints as floats. The new contract in `docs/dev/semantic-contracts.md` refuses the value in every slot that stores it (`c116`-`c132`, `c136`-`c143`). Converting to the declared type was rejected because it prints what CPython does not. A runtime type tag was rejected because every operation would branch on it. Programs that mypy accepts, such as `total: float = 0` and `n: int = True`, are now refused.
 

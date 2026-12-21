@@ -162,6 +162,15 @@ def contexts(slot: str) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
     if slot in SCALARS:
         out["set_add"] = ((), ("{P}", f"bag: set[{slot}] = set()", "bag.add({E})", "print(len(bag), {E} in bag)"))
         out["fstring"] = ((), ("{P}", 'print(f"<{{E}}>")'))
+        out["list_augment"] = ((), ("{P}", f"xs: list[{slot}] = [{d}]", "xs[0] += {E}", observe(slot, "xs[0]")))
+        out["dict_augment"] = (
+            (),
+            ("{P}", f'd: dict[str, {slot}] = {{{{"k": {d}}}}}', 'd["k"] += {E}', observe(slot, 'd["k"]')),
+        )
+        out["negative_index"] = (
+            (),
+            ("{P}", f"xs: list[{slot}] = [{d}]", "xs.append({E})", observe(slot, "xs[-1]"), observe(slot, "xs[-2]")),
+        )
     return out
 
 

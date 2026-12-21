@@ -321,15 +321,31 @@ def f() -> int:
         with pytest.raises(UnsupportedFeatureError, match="makes the int 'x' a float"):
             self.converter.convert_code(python_code)
 
-    def test_complex_target_error(self):
-        """Test error for complex assignment targets."""
+    def test_subscript_target(self):
+        """A subscript target reads the old value into a temporary, then stores old + value."""
         python_code = """
 def test_complex_target() -> list:
     my_list: list = [1, 2, 3]
-    my_list[0] += 5  # Subscript assignment not supported
+    my_list[0] += 5
     return my_list
 """
-        with pytest.raises(UnsupportedFeatureError, match="Only simple variable and attribute augmented assignments"):
+        c_code = self.converter.convert_code(python_code)
+        assert "__mgen_old = " in c_code
+        assert "multigen_add_int(__mgen_old, 5)" in c_code
+
+    def test_subscript_target_with_call_in_key_error(self):
+        """A key that calls a function is refused: C evaluates the target twice."""
+        python_code = """
+def pick() -> int:
+    return 0
+
+
+def test_complex_target() -> list:
+    my_list: list = [1, 2, 3]
+    my_list[pick()] += 5
+    return my_list
+"""
+        with pytest.raises(UnsupportedFeatureError, match="bind the container and key to variables first"):
             self.converter.convert_code(python_code)
 
 

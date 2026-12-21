@@ -25,8 +25,8 @@ uses the `c` profile and every other target uses `portable`. Validation runs in
 phase 1, so a rejected construct never reaches a backend.
 
 A backend profile can accept a form the shared rules refuse, when that backend
-translates it (`permitted_forms`). The `c` profile accepts `try`/`else` and
-`except (A, B)`.
+translates it (`permitted_forms`). The `c` profile accepts `try`/`else`,
+`except (A, B)`, a `for` loop over a function call, and a literal negative index.
 
 ## Constructs with no rule
 
@@ -64,7 +64,7 @@ reported but not fatal, and **rejected** when it fails validation.
 |---|---|---|---|---|---|
 | Arithmetic Operations | 1 - fundamental | FULLY_SUPPORTED | accepted | accepted | Basic arithmetic and comparison operations |
 | Basic Types | 1 - fundamental | FULLY_SUPPORTED | accepted | accepted | Basic Python types: int, float, bool, str |
-| Control Flow | 1 - fundamental | FULLY_SUPPORTED | accepted | accepted | Basic control flow: if/else, while, for with range/containers, assert statements |
+| Control Flow | 1 - fundamental | FULLY_SUPPORTED | accepted | accepted | Basic control flow: if/else, while, for over range(), a container or a method call, assert. The `c` profile also accepts a for over a function call |
 | F-Strings | 1 - fundamental | FULLY_SUPPORTED | accepted | accepted | F-string literals for string formatting. Format specs: .Nf, d, x, X, o, e, E, %; No conversion flags (!r, !s, !a) |
 | Function Calls | 1 - fundamental | FULLY_SUPPORTED | accepted | accepted | Static function calls (no eval/exec) |
 | Function Definitions | 1 - fundamental | FULLY_SUPPORTED | accepted | accepted | Type-annotated function definitions. Must have type annotations; No decorators except allowed ones |
@@ -87,7 +87,7 @@ reported but not fatal, and **rejected** when it fails validation.
 | Duck Typing | 4 - unsupported | NOT_SUPPORTED | rejected | rejected | Duck typing requires runtime type checks |
 | Lambda Functions | 4 - unsupported | NOT_SUPPORTED | rejected | rejected | Lambda functions require function pointer support |
 | Metaclasses | 4 - unsupported | NOT_SUPPORTED | rejected | rejected | Metaclasses require runtime introspection |
-| Negative Indexing | 4 - unsupported | NOT_SUPPORTED | rejected | rejected | Index from the end with len(xs) - k: no backend translates xs[-k] |
+| Negative Indexing | 4 - unsupported | NOT_SUPPORTED | rejected | rejected | Index from the end with len(xs) - k: only C translates xs[-k], and the `c` profile accepts it |
 | True Division (/ or /=) Into An Int | 4 - unsupported | NOT_SUPPORTED | rejected | rejected | `/` yields a float, which an int variable cannot hold: annotate the target float or use `//` |
 
 ### Diagnostic identifiers

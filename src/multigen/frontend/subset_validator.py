@@ -218,6 +218,8 @@ _SUPPORTED_EXCEPTIONS_HINT = f"Use one of: {', '.join(sorted(SUPPORTED_EXCEPTION
 # Forms refused here unless the profile permits them (StaticProfile.permitted_forms).
 FORM_TRY_ELSE = "try_else"
 FORM_EXCEPT_TUPLE = "except_tuple"
+FORM_LOOP_OVER_CALL = "loop_over_call"
+FORM_NEGATIVE_INDEX = "negative_index"
 
 
 def _annotated_as(annotation: Optional[ast.expr], name: str) -> bool:
@@ -649,7 +651,10 @@ class StaticPythonSubsetValidator:
             name="Control Flow",
             tier=SubsetTier.TIER_1_FUNDAMENTAL,
             status=FeatureStatus.FULLY_SUPPORTED,
-            description="Basic control flow: if/else, while, for with range/containers, assert statements",
+            description=(
+                "Basic control flow: if/else, while, for over range(), a container or a method call, assert. "
+                "The `c` profile also accepts a for over a function call"
+            ),
             ast_nodes=[ast.If, ast.While, ast.For, ast.Assert],
             validator=self._validate_control_flow,
             c_mapping="Direct mapping to C control structures and assert() function",
@@ -846,7 +851,7 @@ class StaticPythonSubsetValidator:
             name="Negative Indexing",
             tier=SubsetTier.TIER_4_UNSUPPORTED,
             status=FeatureStatus.NOT_SUPPORTED,
-            description="Index from the end with len(xs) - k: no backend translates xs[-k]",
+            description="Index from the end with len(xs) - k: only C translates xs[-k], and the `c` profile accepts it",
             ast_nodes=[ast.Subscript],
             matcher=self._matches_negative_index,
             priority=0,
@@ -1001,8 +1006,7 @@ class StaticPythonSubsetValidator:
             if isinstance(node.iter, ast.Call):
                 # Allow range() calls and method calls that return iterables
                 if isinstance(node.iter.func, ast.Name):
-                    # range() calls
-                    return node.iter.func.id == "range"
+                    return node.iter.func.id == "range" or FORM_LOOP_OVER_CALL in self.permitted_forms
                 elif isinstance(node.iter.func, ast.Attribute):
                     # Method calls like dict.items(), dict.values(), dict.keys()
                     return True
@@ -1109,9 +1113,9 @@ class StaticPythonSubsetValidator:
         return False
 
     def _matches_negative_index(self, node: ast.Subscript) -> bool:
-        """Match `xs[-k]` for an integer constant k; every backend reads or writes out of range."""
+        """Match `xs[-k]` for an integer constant k; backends other than C read or write out of range."""
         index = node.slice
-        return (
+        return FORM_NEGATIVE_INDEX not in self.permitted_forms and (
             isinstance(index, ast.UnaryOp)
             and isinstance(index.op, ast.USub)
             and isinstance(index.operand, ast.Constant)

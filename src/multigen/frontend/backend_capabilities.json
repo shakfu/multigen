@@ -47,8 +47,8 @@
         "run": "matches"
       },
       "generator_expressions": {
-        "emit": "refuses",
-        "run": "skipped"
+        "emit": "ok",
+        "run": "matches"
       },
       "generators": {
         "emit": "refuses",

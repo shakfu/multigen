@@ -164,10 +164,6 @@ DIFFERENTIAL_BACKENDS = ["c", "cpp", "rust", "go", "haskell", "ocaml", "llvm"]
 # Known (backend, program) failures. strict=True turns a fix into an XPASS
 # failure, so an entry must be deleted once its pair passes.
 KNOWN_FAILURES: dict[tuple[str, str], str] = {
-    (
-        "c",
-        "containers.py",
-    ): "generation: C backend does not support: Only for loops with range() or container iteration supported",
     ("c", "comprehension_filters.py"): "generation: Non-range iterables in dict comprehensions not yet supported",
     ("cpp", "test_dict_comprehension.py"): "compile: 'str' was not declared in this scope; did you mean 'std'?",
     ("cpp", "test_math_import.py"): "compile: 'math' was not declared in this scope",

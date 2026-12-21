@@ -44,18 +44,16 @@
 
 - [ ] **Dict iteration order is unaudited in Haskell and OCaml.** Haskell's `Data.Map` iterates in key order, not insertion order. LLVM, C++, Rust and Go record insertion order.
 
-- [ ] **C `print()` of a list, dict or set is refused.** Python prints its repr, which needs `repr()` of `str` elements.
-
 - [ ] **C `str.split()` results cannot be iterated by comprehensions or a `for` over the call.** `split` returns `multigen_string_array_t*`, while `list[str]` is `vec_cstr`; comprehensions over the former are refused.
 
 
 - [ ] **C refuses containers of `bool`.** Containers store a bool as an int, so a read printed `1`. Support needs `vec_bool`, `set_bool` and `map_*_bool` types, or a bool flag per element. Many converter paths name `vec_int` and `str_int_map` directly.
 
-- [ ] **C dict methods other than `keys`/`values`/`items` are refused.** `get(k)` without a default (`c165`), `pop`, `setdefault`, `update` and `del d[k]` have no translation; comprehensions over a dict (`[k for k in d]`) are refused too.
+- [ ] **C dict methods other than `keys`/`values`/`items` and `get(k, default)` are refused.** `get(k)` without a default (`c165`), `pop`, `setdefault`, `update` and `del d[k]` have no translation; comprehensions over a dict (`[k for k in d]`) are refused too.
 
 - [ ] **C `container_mode="generated"` emits mismatched names for string-keyed maps.** `map_str_int` comes from the `map_K_V` template as `map_str_int_*`, while the converter calls `multigen_str_int_map_*`. No test builds a program in this mode; the default is `runtime`.
 
-- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `list.insert`, `pop(i)`, `remove`, `index`, `count`, `sort`, `reverse`, `clear`, `extend`; `pop`, `del`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `d[k] += v`, as any augmented store to a subscript; `bool()` of a container; a `for` loop over a call's result; comprehensions over nested lists and dict comprehensions over lists; reading `dict[int, str]`; lists and dicts of class instances (`c114`).
+- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `list.insert`, `pop(i)`, `remove`, `index`, `count`, `sort`, `reverse`, `clear`, `extend`; `pop`, `del`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); `any()` and `all()` of a generator expression; `min`/`max` of a `list[str]`; a `for` loop over a generator function's call; comprehensions over nested lists and dict comprehensions over lists; reading `dict[int, str]`; lists and dicts of class instances (`c114`).
 - [ ] **C refuses changes to a list, dict or set through a second name** (`c107`-`c111`). Holding containers by pointer, as class instances now are, would translate them; it changes every container path. Option C in `docs/dev/c-instances-and-container-fields.md`.
 - [ ] **C never frees class instances.** They are heap objects shared by pointer (`c167`); freeing needs the ownership scheme that criterion 6 needs for strings and containers.
 - [ ] **`multigen check` omits a constraint diagnostic's remediation.** A two-`for` comprehension reports only "Validation failed for Comprehensions"; the constraint that names the cause ("One `for` clause per comprehension") is in `remediation` and never printed (`c96`).

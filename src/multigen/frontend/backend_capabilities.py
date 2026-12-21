@@ -29,7 +29,7 @@ from typing import Any, Optional
 
 from .capability_probes import BASELINE, PROBES
 from .static_profile import DEFAULT_CONFIDENCE_THRESHOLD, StaticProfile
-from .subset_validator import FORM_EXCEPT_TUPLE, FORM_TRY_ELSE
+from .subset_validator import FORM_EXCEPT_TUPLE, FORM_LOOP_OVER_CALL, FORM_NEGATIVE_INDEX, FORM_TRY_ELSE
 
 MATRIX_PATH = Path(__file__).with_name("backend_capabilities.json")
 
@@ -57,7 +57,7 @@ UNUSABLE_RUN = frozenset({MISMATCH, BUILD_FAILED, CRASHED, HANGS})
 # Forms the shared validator refuses that a backend translates, each pinned by a
 # differential fixture. Keyed by backend; see StaticProfile.permitted_forms.
 PERMITTED_FORMS: dict[str, frozenset[str]] = {
-    "c": frozenset({FORM_TRY_ELSE, FORM_EXCEPT_TUPLE}),
+    "c": frozenset({FORM_TRY_ELSE, FORM_EXCEPT_TUPLE, FORM_LOOP_OVER_CALL, FORM_NEGATIVE_INDEX}),
 }
 
 BUILD_TIMEOUT_SECONDS = 120
