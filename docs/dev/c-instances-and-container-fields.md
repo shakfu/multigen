@@ -3,7 +3,8 @@
 Status: option B chosen, 2026-12-21. Stage 1 (instances by reference) is done: `c109`, `c112`
 and `c113` are accepted, `c167` and `c168` check the shared forms. Stage 2 (container fields) is
 done: `c169`-`c171` check field operations, and `c172`-`c176` the refused aliasing forms; see
-"Stage 2 notes". Stage 3 is open.
+"Stage 2 notes". Stage 3 (lists and dicts of instances) is done: `c114`, `c189` and `c190` are
+accepted, `c191`-`c196` refused; see "Stage 3 notes".
 
 ## Problem
 
@@ -102,6 +103,21 @@ real programs.
 - A NamedTuple is a C value, so a container field in one is refused (`c173`).
 - `f(xs, xs)` passed a pointer and a copied header for one list. This predates stage 2. A call
   is refused when a copied argument overlaps another argument the callee changes (`c174`, `c175`).
+
+## Stage 3 notes
+
+- `list[P]`, `dict[int, P]` and `dict[str, P]` are `vec_P_ptr`, an insertion-ordered map with `P*` values,
+  and the runtime str map instantiated with `P*`. The struct typedefs now precede the container
+  declarations; a pointer element needs no struct definition, so no ordering cycle arises.
+- Elements are pointers, so binding one (`q = ps[0]`) is not a copy. The list header still is: `qs = ps`
+  followed by a resize stays refused, as `c107`.
+- Stage 2's alias check compared field paths, so `ys = a.items` then `b.items.append(1)` with `b = a`
+  printed a stale length (`c191`). Lists of instances add more names for one instance (`ps[0]`, a loop
+  target). The check now reduces a path to (class of its deepest instance, rest) and treats equal
+  reductions as one object; a call changing an instance of `A` changes every field `A` reaches.
+- Stores of a scalar or instance pointer no longer make a call capturing: neither can be split by a copy.
+- Excluded: `in`, `index`, `count`, `remove` (they need `==`: identity for a class, fields for a
+  dataclass), sets of instances, containers of NamedTuples, printing instances.
 
 ## Freeing instances
 

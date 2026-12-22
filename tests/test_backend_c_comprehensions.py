@@ -415,9 +415,11 @@ class Point:
 def test_class_comprehension() -> list[Point]:
     return [Point(i, i * 2) for i in range(2)]
 """
-        # The generated C declared vec_Point before struct Point, so it never built.
-        with pytest.raises(UnsupportedFeatureError, match="holds instances of the class 'Point'"):
-            self.converter.convert_code(python_code)
+        # A list of instances holds pointers; the forward typedef must precede the vec declaration.
+        c_code = self.converter.convert_code(python_code)
+        assert "vec_Point_ptr test_class_comprehension(void)" in c_code
+        assert "vec_Point_ptr_push(" in c_code
+        assert c_code.index("typedef struct Point Point;") < c_code.index("#define i_type vec_Point_ptr")
 
     def test_mixed_comprehension_types(self):
         """Test function using multiple comprehension types."""

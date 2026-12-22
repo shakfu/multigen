@@ -52,6 +52,18 @@ class AliasTypes(Protocol):
         """Return the positions of instance arguments the callee may change; -1 is the receiver."""
         ...
 
+    def instance_split(self, path: Path) -> tuple[str, Path] | None:
+        """Return (class, rest of the path) for the deepest instance a path goes through, else None."""
+        ...
+
+    def class_reaches(self, outer: str, inner: str) -> bool:
+        """Report whether an instance of `outer` is, or reaches through its fields, an instance of `inner`."""
+        ...
+
+    def instance_class(self, path: Path) -> str | None:
+        """Return the class of the instance a path holds, else None."""
+        ...
+
 
 def path_of(expr: ast.expr) -> Path | None:
     """Return the path an expression reads, or None if it builds a new value."""
@@ -129,17 +141,37 @@ def _refuse_shared_arguments(call: ast.Call, types: AliasTypes) -> None:
                 copied.add(position)
     for i, first in reach.items():
         for j, second in reach.items():
-            if i != j and i in changed and j in copied and any(_overlap(a, b) for a in first for b in second):
+            if i != j and i in changed and j in copied and any(_overlap(a, b, types) for a in first for b in second):
                 raise UnsupportedFeatureError(
                     f"line {call.lineno}: {ast.unparse(call)} passes one object twice, and the callee changes it; "
                     "C copies one of the two, which would not see the change. Pass it once"
                 )
 
 
-def _overlap(first: Path, second: Path) -> bool:
-    """Report whether one path names a value inside, or equal to, the other's."""
+def _overlap(first: Path, second: Path, types: AliasTypes) -> bool:
+    """Report whether one path may name a value inside, or equal to, the other's."""
     shorter = min(len(first), len(second))
-    return first[:shorter] == second[:shorter]
+    if first[:shorter] == second[:shorter]:
+        return True
+    split_first, split_second = types.instance_split(first), types.instance_split(second)
+    if split_first is None or split_second is None or split_first[0] != split_second[0]:
+        return False
+    rest = min(len(split_first[1]), len(split_second[1]))
+    return split_first[1][:rest] == split_second[1][:rest]
+
+
+def _same(first: Path | None, second: Path, types: AliasTypes) -> bool:
+    """Report whether two paths may name one container: equal, or one field of instances of one class.
+
+    Instances are shared by pointer, so `a.items` and `b.items` are one list when `b = a`, and so are
+    `bs[0].items` and the loop target's `p.items`. Which names share an instance is not tracked.
+    """
+    if first is None:
+        return False
+    if first == second:
+        return True
+    split = types.instance_split(first)
+    return split is not None and split == types.instance_split(second)
 
 
 def _alias_sources(expr: ast.expr, types: AliasTypes) -> Iterator[tuple[Path, ast.expr]]:
@@ -330,7 +362,13 @@ def _changes(node: ast.AST, path: Path, types: AliasTypes) -> bool:
         return other is not None and (other[: len(path)] == path or path[: len(other)] == other)
 
     def holds(instance: Path | None) -> bool:
-        return instance is not None and len(instance) < len(path) and path[: len(instance)] == instance
+        if instance is None:
+            return False
+        if len(instance) < len(path) and path[: len(instance)] == instance:
+            return True
+        # Another name for an instance that reaches this path's field.
+        split, owner = types.instance_split(path), types.instance_class(instance)
+        return split is not None and owner is not None and types.class_reaches(owner, split[0])
 
     if isinstance(node, ast.Call):
         changed = types.changed_instances(node)
@@ -348,14 +386,14 @@ def _changes(node: ast.AST, path: Path, types: AliasTypes) -> bool:
                     and types.mutates_receiver(node)
                 ):
                     return True
-                if not struct and receiver == path and node.func.attr in _RESIZING:
+                if not struct and _same(receiver, path, types) and node.func.attr in _RESIZING:
                     return True
-                if path[-1:] == (ELEMENT,) and receiver == path[:-1] and node.func.attr in _SHRINKING:
+                if path[-1:] == (ELEMENT,) and _same(receiver, path[:-1], types) and node.func.attr in _SHRINKING:
                     return True
         for position in types.mutating_positions(node):
             if position < len(node.args):
                 argument = path_of(node.args[position])
-                if (struct and touches(argument)) or (not struct and argument == path):
+                if (struct and touches(argument)) or (not struct and _same(argument, path, types)):
                     return True
         return False
     targets: list[ast.expr] = []
@@ -367,10 +405,10 @@ def _changes(node: ast.AST, path: Path, types: AliasTypes) -> bool:
         stored = path_of(target)
         if stored is None:
             continue
-        if isinstance(node, ast.AugAssign) and stored == path and not struct:
+        if isinstance(node, ast.AugAssign) and _same(stored, path, types) and not struct:
             return True
         if struct and len(stored) > len(path) and stored[: len(path)] == path:
             return True
-        if kind in ("map", "set") and isinstance(target, ast.Subscript) and stored == (*path, ELEMENT):
+        if kind in ("map", "set") and isinstance(target, ast.Subscript) and _same(stored, (*path, ELEMENT), types):
             return True
     return False

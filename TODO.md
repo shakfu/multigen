@@ -30,7 +30,7 @@
 
 - [ ] **The bounds prover leaves nested and attribute subscripts UNKNOWN.** Element lengths are not tracked, so `m[i][j]` and `self.items[i]` are never proved, and strict mode rejects them. Loop invariants are limited to counters changed only by `+=`/`-=` a constant.
 
-- [ ] **Reassigning a container parameter does not compile in C or Rust.** C emits `a = {0};` for `a = [0, 0, 0]` (any list-literal reassignment); Rust assigns `vec![...]` to a `&mut Vec` parameter.
+- [ ] **Reassigning a container parameter does not compile in Rust.** Rust assigns `vec![...]` to a `&mut Vec` parameter. C translates a rebound parameter and refuses one both mutated and rebound (`c115`).
 
 - [ ] **OCaml container parameters do not compile**: dicts are emitted as `[]` and indexed with `d.(k) <- v`, and `append` rebinds a local. Haskell refuses mutated array parameters outright.
 
@@ -44,32 +44,8 @@
 
 - [ ] **Dict iteration order is unaudited in Haskell and OCaml.** Haskell's `Data.Map` iterates in key order, not insertion order. LLVM, C++, Rust and Go record insertion order.
 
-- [ ] **C `str.split()` results cannot be iterated by comprehensions or a `for` over the call.** `split` returns `multigen_string_array_t*`, while `list[str]` is `vec_cstr`; comprehensions over the former are refused.
-
-
-- [ ] **C refuses containers of `bool`.** Containers store a bool as an int, so a read printed `1`. Support needs `vec_bool`, `set_bool` and `map_*_bool` types, or a bool flag per element. Many converter paths name `vec_int` and `str_int_map` directly.
-
-- [ ] **C dict methods other than `keys`/`values`/`items` and `get(k, default)` are refused.** `get(k)` without a default (`c165`), `pop`, `setdefault`, `update` and `del d[k]` have no translation; comprehensions over a dict (`[k for k in d]`) are refused too.
-
-- [ ] **C `container_mode="generated"` emits mismatched names for string-keyed maps.** `map_str_int` comes from the `map_K_V` template as `map_str_int_*`, while the converter calls `multigen_str_int_map_*`. No test builds a program in this mode; the default is `runtime`.
-
-- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `list.insert`, `pop(i)`, `remove`, `index`, `count`, `sort`, `reverse`, `clear`, `extend`; `pop`, `del`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); `any()` and `all()` of a generator expression; `min`/`max` of a `list[str]`; a `for` loop over a generator function's call; comprehensions over nested lists and dict comprehensions over lists; reading `dict[int, str]`; lists and dicts of class instances (`c114`).
-- [ ] **C refuses changes to a list, dict or set through a second name** (`c107`-`c111`). Holding containers by pointer, as class instances now are, would translate them; it changes every container path. Option C in `docs/dev/c-instances-and-container-fields.md`.
 - [ ] **C never frees class instances.** They are heap objects shared by pointer (`c167`); freeing needs the ownership scheme that criterion 6 needs for strings and containers.
 - [ ] **`multigen check` omits a constraint diagnostic's remediation.** A two-`for` comprehension reports only "Validation failed for Comprehensions"; the constraint that names the cause ("One `for` clause per comprehension") is in `remediation` and never printed (`c96`).
-
-- [ ] **C refuses `str * int`, comparisons of two lists, indexing a literal or a call's result, and dict comprehensions with float keys** (`c147`, `c149`, `c150`, `c156`, `c157`). Each failed to build before it was refused.
-- [ ] **C reads a bare `list`, `dict` or `set` annotation as holding `int`** unless a literal value gives the type (`c158`). A non-int element is refused with a hint to name the element type (`c159`). Inferring the element type from appends, arguments and returns would accept more programs.
-
-- [ ] **C refuses set operators, `list * int`, `list.copy()` and `list()`.** They were emitted as C arithmetic on structs or as unknown calls, so they never built. Set operators and `list * int` are now refused (`c74`).
-
-- [ ] **C module constants are scalars only.** `int`, `float`, `bool` and `str` constants are folded and declared; a module-level list, dict or call result is refused. Containers need an initializer that runs before `main`.
-
-- [ ] **C refuses lists of class instances.** STC declared `vec_<Class>` before the struct it holds, so such programs never built; comprehensions of instances are now refused. Support needs container declarations ordered after struct definitions.
-
-- [ ] **C type gaps.**
-  - A call to a function not yet converted is typed `int`.
-  - Unannotated retyping (`t = 1; t = 2.5`) keeps the first type.
 
 - [ ] **`.items()` unpacking is narrower on some backends.** C and LLVM accept only `dict[int, int]` in comprehensions (and no string-keyed maps anywhere); Go and C reject a loop name already bound outside the loop; Rust rejects mutating the dict inside its own loop. Each refuses rather than miscompiles.
 
@@ -81,9 +57,37 @@
 
 - [ ] **TypeScript represents Python `int` as `number`**, losing precision above `2**53`, and its builder passes `--no-check`, so generated type errors are never caught.
 
+- [ ] **C builds fail for `Callable` parameters.** `def use(f: Callable[[int], str], n: int)` emits an invalid declaration instead of a refusal (criterion 1).
+
+- [ ] **C runs plain call arguments in unspecified order.** `f(g(c), h(c))` with side effects on `c` may run `h` first under gcc. f-string fields, concatenation and comparison operands are already bound in order (`c198`).
+
+## C: refused forms (feature requests)
+
+Each form below is refused with a diagnostic, so none gives a wrong answer. They do not block exit criterion 5 (`docs/dev/c-exit-criteria.md`).
+
+- [ ] **C `str.split()` results cannot be iterated by comprehensions or a `for` over the call.** `split` returns `multigen_string_array_t*`, while `list[str]` is `vec_cstr`; comprehensions over the former are refused.
+
+- [ ] **C refuses containers of `bool`.** Containers store a bool as an int, so a read printed `1`. Support needs `vec_bool`, `set_bool` and `map_*_bool` types, or a bool flag per element. Many converter paths name `vec_int` and `str_int_map` directly.
+
+- [ ] **C dict methods other than `keys`/`values`/`items` and `get(k, default)` are refused.** `get(k)` without a default (`c165`), `pop`, `setdefault`, `update` and `del d[k]` have no translation; comprehensions over a dict (`[k for k in d]`) are refused too.
+
+- [ ] **C refuses `--prefer container_mode=generated`.** Its templates fell behind the converter: list, dict and set programs failed to build. Support needs the templates brought level with the runtime containers, and tests that build in this mode.
+
+- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `list.insert`, `pop(i)`, `remove`, `index`, `count`, `sort`, `reverse`, `clear`, `extend`; `pop`, `del`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); `any()` and `all()` of a generator expression; `min`/`max` of a `list[str]`; a `for` loop over a generator function's call; comprehensions over nested lists, whose loop variable would copy a row's header; reading `dict[int, str]`; `in`, `index`, `count` and `remove` on a list of instances, which need `==`; sets of instances and containers of NamedTuples (`c194`, `c196`).
+
+- [ ] **C refuses changes to a list, dict or set through a second name** (`c107`-`c111`). Holding containers by pointer, as class instances now are, would translate them; it changes every container path. Option C in `docs/dev/c-instances-and-container-fields.md`.
+
+- [ ] **C refuses `str * int`, comparisons of two lists, indexing a literal or a call's result, and dict comprehensions with float keys** (`c147`, `c149`, `c150`, `c156`, `c157`). Each failed to build before it was refused.
+
+- [ ] **C reads a bare `list`, `dict` or `set` annotation as holding `int`** unless a literal value gives the type (`c158`). A non-int element is refused with a hint to name the element type (`c159`). Inferring the element type from appends, arguments and returns would accept more programs.
+
+- [ ] **C refuses set operators, `list * int`, `list.copy()` and `list()`.** They were emitted as C arithmetic on structs or as unknown calls, so they never built. Set operators and `list * int` are now refused (`c74`).
+
+- [ ] **C module constants are scalars only.** `int`, `float`, `bool` and `str` constants are folded and declared; a module-level list, dict or call result is refused. Containers need an initializer that runs before `main`.
+
 ## Low
 
-- [ ] **C string temporaries leak.** List literals and comprehensions of `str` copy each element with `cstr_from` and never drop it. Each f-string result (`multigen_sprintf_string`), each `str` field formatted with a spec (`multigen_pyformat_str`), and each `read()`/`readline()` result is heap memory that is never freed.
+- [ ] **C strings bound to names still leak.** Temporaries that one expression allocates and reads are freed (`c198`). Not yet freed: str locals, `s += t`, list literals and comprehensions of `str` (`cstr_from` copies never dropped), f-string fields with a spec (`multigen_pyformat_str`), slices of a temporary, `read()`/`readline()` results, and str arguments to user functions. Next steps for criterion 6: str locals that do not escape, then local containers, then instances.
 
 - [ ] **Direct compilation discards compiler stderr.** The pipeline reports only `Direct compilation failed`; diagnosing it means rerunning the toolchain by hand.
 

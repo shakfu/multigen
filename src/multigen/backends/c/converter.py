@@ -26,7 +26,7 @@ import math
 import operator
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -109,9 +109,31 @@ def _subscript_type(container_type: str) -> str | None:
     """Return the C type of `c[i]` for a list or a map, else None."""
     if found := _str_map(container_type):
         return found[1]
+    if container_type in _INSTANCE_MAP_VALUES:
+        return _INSTANCE_MAP_VALUES[container_type]
     if container_type.startswith("map_") and not container_type.startswith("map_str_"):
         return {"int": "int", "double": "double"}.get(container_type.rsplit("_", 1)[1])
     return _ELEMENT_OF_CONTAINER.get(container_type) if container_type.startswith("vec_") else None
+
+
+# int-keyed maps of class instances: map_int_P_ptr -> P*. Filled by _register_instance_containers.
+_INSTANCE_MAP_VALUES: dict[str, str] = {}
+
+
+def _register_instance_containers(class_name: str) -> None:
+    """Name the containers that hold a class's instances by pointer: vec_P_ptr, map_int_P_ptr and map_str_P_ptr.
+
+    The tables are module-wide; a name always means the same element type, so entries never conflict.
+    """
+    pointer = f"{class_name}*"
+    _ELEMENT_OF_CONTAINER[f"vec_{class_name}_ptr"] = pointer
+    _INSTANCE_MAP_VALUES[f"map_int_{class_name}_ptr"] = pointer
+    _STR_MAPS[f"map_str_{class_name}_ptr"] = (f"multigen_str_{class_name}_map", pointer)
+    _INSTANCE_STR_MAPS.add(f"multigen_str_{class_name}_map")
+
+
+# Runtime str maps of instances: instantiated in the generated file, after the struct typedefs.
+_INSTANCE_STR_MAPS: set[str] = set()
 
 
 _SCALAR_TYPES = frozenset({"int", "double", "bool", "char*"})
@@ -170,6 +192,8 @@ def _literal_slots(container_type: str) -> tuple[str | None, str | None]:
     """Return the (key, element) C types a literal of `container_type` holds; the key is None for a list or set."""
     if found := _str_map(container_type):
         return "char*", found[1]
+    if container_type in _INSTANCE_MAP_VALUES:
+        return "int", _INSTANCE_MAP_VALUES[container_type]
     if container_type.startswith("map_"):
         _, key, value = container_type.split("_", 2)
         return {"str": "char*"}.get(key, key), {"str": "char*"}.get(value, value)
@@ -750,6 +774,55 @@ def _root_name(expr: ast.expr) -> str | None:
     return expr.id if isinstance(expr, ast.Name) else None
 
 
+def _fresh_str_functions(module: ast.Module) -> set[str]:
+    """Name the top-level `-> str` functions whose every return gives a string allocated by that return.
+
+    That is an f-string with a field, a concatenation, or a call to another such function; a caller may free
+    the result. A returned name or parameter may be shared, so it disqualifies the function.
+    """
+    candidates = {
+        stmt.name: [node.value for node in _walk_own_body(stmt) if isinstance(node, ast.Return)]
+        for stmt in module.body
+        if isinstance(stmt, ast.FunctionDef)
+        and isinstance(stmt.returns, ast.Name)
+        and stmt.returns.id == "str"
+        and stmt.name not in {s.name for s in module.body if isinstance(s, ast.ClassDef)}
+    }
+    fresh = set(candidates)
+    changed = True
+    while changed:
+        changed = False
+        for name in list(fresh):
+            values = candidates[name]
+            if not values or not all(_fresh_str_expr(value, fresh) for value in values):
+                fresh.discard(name)
+                changed = True
+    return fresh
+
+
+def _walk_own_body(func: ast.FunctionDef) -> list[ast.AST]:
+    """List the nodes of a function's body, excluding nested function and class bodies."""
+    found: list[ast.AST] = []
+    pending: list[ast.AST] = list(func.body)
+    while pending:
+        node = pending.pop()
+        found.append(node)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _fresh_str_expr(value: ast.expr | None, fresh: set[str]) -> bool:
+    """Report whether a returned str expression allocates its result, given the functions known to."""
+    if isinstance(value, ast.JoinedStr):
+        return any(isinstance(part, ast.FormattedValue) for part in value.values)
+    if isinstance(value, ast.BinOp):
+        return isinstance(value.op, ast.Add)  # The annotation makes it a str, so a concatenation.
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        return value.func.id in fresh
+    return False
+
+
 def _callable_defs(module: ast.Module) -> dict[str, tuple[ast.FunctionDef, list[str]]]:
     """Map each function and method, by C name, to its definition and its parameters after any receiver."""
     callables: dict[str, tuple[ast.FunctionDef, list[str]]] = {}
@@ -1033,6 +1106,7 @@ class MultiGenPythonToCConverter:
         self._struct_ref_params: dict[str, set[str]] = {}
         self._callable_params: dict[str, list[str]] = {}
         self._capturing: set[str] = set()
+        self._fresh_str_functions: set[str] = set()
         self._hoisted_decls: list[str] = []
         # Hoisted names declared so far, with their C type; for targets that are read after their loop.
         self._hoist_declared: dict[str, str] = {}
@@ -1090,6 +1164,11 @@ class MultiGenPythonToCConverter:
 
         # Check container mode preference
         container_mode = self.preferences.get("container_mode", "runtime")
+        if container_mode != "runtime":
+            # The generated templates fell behind the converter: programs with containers did not build.
+            raise UnsupportedFeatureError(
+                f"container_mode={container_mode} is not supported by the C backend; use the default, runtime"
+            )
 
         # Container declarations go here, but are generated after the bodies that choose the types.
         declarations_at = len(parts)
@@ -1102,17 +1181,19 @@ class MultiGenPythonToCConverter:
         self._shared_classes = {cls.name for cls in classes if not self._is_namedtuple(cls)}
         self.type_mapping.update({name: f"{name}*" for name in self._shared_classes})
         self._hold_shared_classes()
+        self._map_instance_containers(node)
         struct_defs = {}
         for cls in classes:
             with _located(cls):
                 struct_defs[cls.name] = self._register_class(cls)
-        parts.extend(f"typedef struct {cls.name} {cls.name};" for cls in classes)
+        # Forward typedefs go in the header block, before containers of instance pointers.
+        typedefs = [f"typedef struct {cls.name} {cls.name};" for cls in classes]
         self._callable_params = {c_name: names for c_name, (_, names) in _callable_defs(node).items()}
         self._struct_ref_params = _mutated_struct_params(
             node, {name for name, info in self.defined_structs.items() if not info.get("is_namedtuple")}
         )
         self._capturing = self._capturing_callables(node)
-        self._refuse_containers_of_classes(node)
+        self._fresh_str_functions = _fresh_str_functions(node)
         parts.extend(self._ordered_structs(struct_defs))
         prototypes = []
         for stmt in node.body:
@@ -1152,15 +1233,26 @@ class MultiGenPythonToCConverter:
             parts.append(self._generate_main_function())
 
         self._record_used_containers()
+        containers: list[str] = []
         if self._uses_containers(node) or self.uses_comprehensions or self.container_variables or self._used_containers:
             if container_mode == "generated":
-                parts[declarations_at:declarations_at] = [*self._generate_inline_containers(), ""]
+                containers = [*self._generate_inline_containers(), ""]
             else:
-                parts[declarations_at:declarations_at] = [*self._generate_container_declarations(), ""]
+                containers = [*self._generate_container_declarations(), ""]
         # A map's value type is settled only once its uses are converted, so its header comes last.
-        code = "\n".join(parts)
+        code = "\n".join(parts + containers)
         str_maps = sorted(prefix for prefix, _ in _STR_MAPS.values() if f"{prefix}_" in code)
-        parts[declarations_at:declarations_at] = [f'#include "{prefix}.h"' for prefix in str_maps]
+        header = [f'#include "{prefix}.h"' for prefix in str_maps if prefix not in _INSTANCE_STR_MAPS]
+        header += typedefs
+        for prefix in str_maps:
+            if prefix in _INSTANCE_STR_MAPS:
+                value = next(v for p, v in _STR_MAPS.values() if p == prefix)
+                header += [
+                    f"#define MGEN_STR_MAP_T {prefix}",
+                    f"#define MGEN_STR_MAP_V {value}",
+                    '#include "multigen_str_map.h"',
+                ]
+        parts[declarations_at:declarations_at] = header + containers
 
         return _widen_python_int("\n".join(parts))
 
@@ -1484,8 +1576,8 @@ class MultiGenPythonToCConverter:
             generated_types.add(c_type)
 
             if c_type.startswith("vec_"):
-                # Extract element type
-                element_type = c_type[4:]  # Remove "vec_"
+                # Extract element type; a vec of instances holds pointers.
+                element_type = _ELEMENT_OF_CONTAINER[c_type] if c_type.endswith("_ptr") else c_type[4:]
                 declarations.extend(
                     [
                         f"#define i_type {c_type}",
@@ -1501,6 +1593,7 @@ class MultiGenPythonToCConverter:
                 parts = c_type[4:].split("_", 1)  # Remove "map_" and split
                 if len(parts) == 2:
                     key_type, val_type = parts
+                    val_type = _INSTANCE_MAP_VALUES.get(c_type, val_type)
                     # Handle special case of string keys - use vanilla C implementation
                     if key_type == "str":
                         # Skip - will use multigen_str_int_map_t* directly, no STC needed
@@ -1887,21 +1980,51 @@ class MultiGenPythonToCConverter:
             return f"{{ {ret_type} __mgen_ret = {value_expr}; {leaving} return __mgen_ret; }}"
         return f"return {value_expr};"
 
-    def _refuse_containers_of_classes(self, module: ast.Module) -> None:
-        """Refuse a container annotation that names a class: the type mapping would substitute int for it."""
+    def _map_instance_containers(self, module: ast.Module) -> None:
+        """Type each annotation holding class instances: list[P], dict[int, P] and dict[str, P] hold P*.
+
+        Any other container of instances is refused: the type mapping would substitute int for the class.
+        """
         for node in ast.walk(module):
             annotation = getattr(node, "annotation", None) if isinstance(node, (ast.arg, ast.AnnAssign)) else None
             if isinstance(node, ast.FunctionDef):
                 annotation = node.returns
             if not isinstance(annotation, ast.Subscript):
                 continue
-            for name in ast.walk(annotation.slice):
-                if isinstance(name, ast.Name) and name.id in self.defined_structs:
-                    with _located(node if isinstance(node, ast.stmt) else annotation):
-                        raise UnsupportedFeatureError(
-                            f"{ast.unparse(annotation)} holds instances of the class '{name.id}'; "
-                            "containers of class instances are not supported"
-                        )
+            named = [
+                n.id for n in ast.walk(annotation.slice) if isinstance(n, ast.Name) and n.id in self._module_classes
+            ]
+            if not named:
+                continue
+            c_type = self._instance_container(annotation)
+            if c_type is None and named[-1] not in self._shared_classes:
+                with _located(node if isinstance(node, ast.stmt) else annotation):
+                    raise UnsupportedFeatureError(
+                        f"{ast.unparse(annotation)} holds the NamedTuple '{named[-1]}'; containers of NamedTuples "
+                        "are not supported, use a class or dataclass"
+                    )
+            if c_type is None:
+                with _located(node if isinstance(node, ast.stmt) else annotation):
+                    raise UnsupportedFeatureError(
+                        f"{ast.unparse(annotation)} holds instances of the class '{named[0]}'; only list[{named[0]}], "
+                        f"dict[int, {named[0]}] and dict[str, {named[0]}] of a class or dataclass are supported"
+                    )
+            self.type_mapping[ast.unparse(annotation)] = c_type
+
+    def _instance_container(self, annotation: ast.Subscript) -> str | None:
+        """Return vec_P_ptr, map_int_P_ptr or map_str_P_ptr for list[P], dict[int, P] or dict[str, P], else None."""
+        kind = annotation.value.id if isinstance(annotation.value, ast.Name) else ""
+        args = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
+        names = [arg.id if isinstance(arg, ast.Name) else "" for arg in args]
+        element = names[-1]
+        if element not in self._shared_classes:
+            return None
+        _register_instance_containers(element)
+        if kind == "list" and len(names) == 1:
+            return f"vec_{element}_ptr"
+        if kind == "dict" and len(names) == 2 and names[0] in ("int", "str"):
+            return f"map_{names[0]}_{element}_ptr"
+        return None
 
     def _path_c_type(self, path: Path) -> str | None:
         """Return the C type of the value a path names in the current function, if known."""
@@ -1910,8 +2033,7 @@ class MultiGenPythonToCConverter:
             if c_type is None:
                 return None
             if step == ELEMENT:
-                element = c_type[4:] if c_type.startswith("vec_") else None
-                c_type = _ELEMENT_OF_CONTAINER.get(c_type) or element
+                c_type = _subscript_type(c_type) or (_vec_row(c_type) if c_type.startswith("vec_") else None)
             else:
                 struct = self.defined_structs.get(c_type.rstrip("*"))
                 c_type = struct["attributes"].get(step) if struct else None
@@ -1960,6 +2082,35 @@ class MultiGenPythonToCConverter:
                     found.append((*current, field))
         return found
 
+    def instance_split(self, path: Path) -> tuple[str, Path] | None:
+        """Return (class, rest) for the deepest shared instance on a path, as ("B", ("items",)) for a.items."""
+        for end in range(len(path) - 1, 0, -1):
+            c_type = self._path_c_type(path[:end]) or ""
+            if c_type.endswith("*") and c_type[:-1] in self._shared_classes:
+                return c_type[:-1], path[end:]
+        return None
+
+    def class_reaches(self, outer: str, inner: str) -> bool:
+        """Report whether an instance of `outer` is, or reaches through its fields, an instance of `inner`."""
+        pending, seen = [outer], set()
+        while pending:
+            current = pending.pop()
+            if current == inner:
+                return True
+            if current in seen or current not in self.defined_structs:
+                continue
+            seen.add(current)
+            for c_type in self.defined_structs[current]["attributes"].values():
+                held = c_type.rstrip("*")
+                element = (_subscript_type(c_type) or "").rstrip("*")
+                pending.extend(name for name in (held, element) if name in self._shared_classes)
+        return False
+
+    def instance_class(self, path: Path) -> str | None:
+        """Return the shared class a path holds a pointer to, else None."""
+        c_type = self._path_c_type(path) or ""
+        return c_type[:-1] if c_type.endswith("*") and c_type[:-1] in self._shared_classes else None
+
     def changed_instances(self, call: ast.Call) -> set[int]:
         """Return the positions of instance arguments a call may change; -1 is the receiver."""
         changed = set()
@@ -2001,15 +2152,15 @@ class MultiGenPythonToCConverter:
 
     def _capturing_callables(self, module: ast.Module) -> set[str]:
         """Return the C names of functions and methods that return or store a parameter, or part of one."""
-        callables: list[tuple[str, ast.FunctionDef, list[ast.arg]]] = []
+        callables: list[tuple[str, ast.FunctionDef, list[ast.arg], str]] = []
         for stmt in module.body:
             if isinstance(stmt, ast.FunctionDef):
-                callables.append((stmt.name, stmt, stmt.args.args))
+                callables.append((stmt.name, stmt, stmt.args.args, ""))
             elif isinstance(stmt, ast.ClassDef):
                 for method in self._extract_methods(stmt):
-                    callables.append((self._method_c_name(stmt.name, method), method, method.args.args))
+                    callables.append((self._method_c_name(stmt.name, method), method, method.args.args, stmt.name))
         capturing = set()
-        for c_name, func, args in callables:
+        for c_name, func, args, owner in callables:
             shared = {a.arg for a in args} | {
                 t.id
                 for node in ast.walk(func)
@@ -2039,9 +2190,36 @@ class MultiGenPythonToCConverter:
                 for value in values:
                     for source in [value, *getattr(value, "elts", [])]:
                         path = path_of(source)
-                        if path is not None and path[0] in shared and not _is_scalar_annotation(func, path[0]):
+                        if (
+                            path is not None
+                            and path[0] in shared
+                            and not _is_scalar_annotation(func, path[0])
+                            and not self._stores_no_header(func, owner, path)
+                        ):
                             capturing.add(c_name)
         return capturing
+
+    def _stores_no_header(self, func: ast.FunctionDef, owner: str, path: Path) -> bool:
+        """Report whether a parameter path holds a scalar or an instance pointer, which a copy cannot split.
+
+        The type is followed from the parameter's annotation (or the method's class for `self`) through fields;
+        an unknown type is treated as a container.
+        """
+        params = {a.arg: a for a in func.args.args}
+        if path[0] == "self" and owner and func.args.args and func.args.args[0].arg == "self":
+            c_type = f"{owner}*"
+        elif path[0] in params and params[path[0]].annotation is not None:
+            c_type = self._annotation_c_type(params[path[0]].annotation)
+        else:
+            return False
+        for step in path[1:]:
+            if step == ELEMENT:
+                c_type = _subscript_type(c_type) or ""
+            elif (cls := c_type.rstrip("*")) in self.defined_structs:
+                c_type = self.defined_structs[cls]["attributes"].get(step, "")
+            else:
+                return False
+        return c_type in _SCALAR_TYPES or (c_type.endswith("*") and c_type[:-1] in self._shared_classes)
 
     def _is_ref_param(self, func: str, param: str, c_type: str) -> bool:
         """Report whether a container parameter is mutated in place and so passed by pointer."""
@@ -2191,6 +2369,8 @@ class MultiGenPythonToCConverter:
             # Check if the value expression has a more specific type than the annotation
             # (e.g., words: list = text.split() should be multigen_string_array_t*, not vec_int)
             c_type = None
+            if type_annotation in self.type_mapping and self.type_mapping[type_annotation].endswith("_ptr"):
+                c_type = self.type_mapping[type_annotation]
 
             # For empty dict/list/set literals, prefer enhanced type inference over defaults
             is_empty_literal = False
@@ -2592,7 +2772,9 @@ class MultiGenPythonToCConverter:
         elif isinstance(expr.op, ast.Add) and (self._is_string_type(expr.left) or self._is_string_type(expr.right)):
             # String concatenation using multigen_str_concat
             self.includes_needed.add('#include "multigen_string_ops.h"')
-            return f"multigen_str_concat({left}, {right})"
+            return self._consuming(
+                [expr.left, expr.right], [left, right], lambda v: f"multigen_str_concat({v[0]}, {v[1]})"
+            )
         elif type(expr.op) in _CHECKED_INT_OPS and self._is_int_operation(expr.left, expr.right):
             # A result outside 64 bits stops the program instead of wrapping.
             return f"{_CHECKED_INT_OPS[type(expr.op)]}({left}, {right})"
@@ -2642,6 +2824,8 @@ class MultiGenPythonToCConverter:
         if container and container.startswith("vec_"):
             element = container[4:]
             return _ELEMENT_OF_CONTAINER.get(container) or (element if element.startswith("vec_") else None)
+        if container in _INSTANCE_MAP_VALUES:
+            return _INSTANCE_MAP_VALUES[container]
         if container and container.startswith("map_"):
             value = container.rsplit("_", 1)[1]
             return {"int": "int", "double": "double", "str": "char*"}.get(value)
@@ -2788,7 +2972,12 @@ class MultiGenPythonToCConverter:
 
     def _member(self, value: ast.expr, obj: str, attr: str) -> str:
         """Access a field with -> when the local holds a pointer to a struct (such as self), else with ."""
-        pointer = self._struct_of(value) is not None and (self._known_type(value) or "").endswith("*")
+        # _struct_of admits an element or a call result only when it holds a pointer.
+        pointer = self._struct_of(value) is not None and (
+            isinstance(value, (ast.Subscript, ast.Call)) or (self._known_type(value) or "").endswith("*")
+        )
+        if obj.startswith("*"):
+            obj = f"({obj})"  # `*vec_at(...)->x` would dereference the field, not the element.
         return f"{obj}->{attr}" if pointer else f"{obj}.{attr}"
 
     def _struct_of(self, expr: ast.expr) -> str | None:
@@ -2797,6 +2986,16 @@ class MultiGenPythonToCConverter:
             c_type = self._attribute_type(expr) or ""
         elif isinstance(expr, ast.Name):
             c_type = self.variable_context.get(expr.id, "")
+        elif isinstance(expr, ast.Subscript) and not isinstance(expr.slice, ast.Slice):
+            # An element of a list or dict of instances is a pointer to the shared object.
+            c_type = self._subscript_c_type(expr) or ""
+            if not c_type.endswith("*"):
+                return None
+        elif isinstance(expr, ast.Call):
+            # A call returning a shared instance yields its pointer; a NamedTuple value has no lvalue.
+            c_type = self._known_type(expr) or ""
+            if not c_type.endswith("*"):
+                return None
         else:
             return None
         c_type = c_type.rstrip("*")
@@ -2979,7 +3178,9 @@ class MultiGenPythonToCConverter:
                         # String membership: use strstr()
                         # Need to add string.h if not already present
                         self.includes_needed.add("#include <string.h>")
-                        result = f"(strstr({right}, {left}) != NULL)"
+                        result = self._consuming(
+                            [expr.left, right_expr], [left, right], lambda v: f"(strstr({v[1]}, {v[0]}) != NULL)"
+                        )
                     elif found := _str_map(c_type):
                         result = f"{found[0]}_contains({right}, {left})"
                     elif c_type.startswith("map_"):
@@ -3010,20 +3211,13 @@ class MultiGenPythonToCConverter:
             # String comparison - use strcmp()
             self.includes_needed.add("#include <string.h>")
 
-            if isinstance(expr.ops[0], ast.Eq):
-                return f"(strcmp({left}, {right}) == 0)"
-            elif isinstance(expr.ops[0], ast.NotEq):
-                return f"(strcmp({left}, {right}) != 0)"
-            elif isinstance(expr.ops[0], ast.Lt):
-                return f"(strcmp({left}, {right}) < 0)"
-            elif isinstance(expr.ops[0], ast.LtE):
-                return f"(strcmp({left}, {right}) <= 0)"
-            elif isinstance(expr.ops[0], ast.Gt):
-                return f"(strcmp({left}, {right}) > 0)"
-            elif isinstance(expr.ops[0], ast.GtE):
-                return f"(strcmp({left}, {right}) >= 0)"
-            else:
+            tests = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+            test = tests.get(type(expr.ops[0]))
+            if test is None:
                 raise UnsupportedFeatureError(f"Unsupported string comparison: {type(expr.ops[0])}")
+            return self._consuming(
+                [expr.left, expr.comparators[0]], [left, right], lambda v: f"(strcmp({v[0]}, {v[1]}) {test} 0)"
+            )
 
         # Use standard operator mapping from converter_utils
         op = get_standard_comparison_operator(expr.ops[0])
@@ -3220,7 +3414,7 @@ class MultiGenPythonToCConverter:
                         return self._truth_of(args[0], held, expr.args[0])
                 if func_name == "len" and len(expr.args) == 1 and self._is_string_type(expr.args[0]):
                     # Any str expression, not only a typed local; Python counts code points.
-                    return f"multigen_str_len({args[0]})"
+                    return self._consuming([expr.args[0]], [args[0]], lambda v: f"multigen_str_len({v[0]})")
                 if func_name == "len" and len(expr.args) == 1 and _builds_container(expr.args[0]):
                     return self._len_of_call(expr.args[0], args[0])
                 if (
@@ -3358,7 +3552,9 @@ class MultiGenPythonToCConverter:
             # Check for multigen custom types first (before generic STC types)
             # Helper: determine address-of prefix based on whether container_name
             # is already a pointer expression (e.g., from subscript access)
-            addr = "" if "(" in container_name else "&"
+            # A name or field is an lvalue, even when reached through an element: `(*vec_P_ptr_at(...))->v`.
+            lvalue = bool(nodes) and isinstance(nodes[0], (ast.Name, ast.Attribute))
+            addr = "&" if lvalue or "(" not in container_name else ""
 
             if found := _str_map(container_type):
                 return f"{found[0]}_size({container_name})"
@@ -3459,7 +3655,8 @@ class MultiGenPythonToCConverter:
             else:
                 ending = piece
         held = [_canonical_type(self._value_type(arg)) for arg in ast_args]
-        if not any(_shows_as_container(c_type) for c_type in held):
+        owned = [self._owned_string(arg) for arg in ast_args]
+        if not any(_shows_as_container(c_type) for c_type in held) and not any(owned):
             specs = [self._print_format(arg, c_arg) for arg, c_arg in zip(ast_args, converted_args)]
             return self._printf(specs, separator, ending)
         # Python evaluates every argument before it formats any: a later argument may change a list.
@@ -3467,11 +3664,13 @@ class MultiGenPythonToCConverter:
         builds: list[str] = []
         specs = []
         reprs: list[str] = []
-        for arg, c_arg, c_type in zip(ast_args, converted_args, held):
+        for arg, c_arg, c_type, is_owned in zip(ast_args, converted_args, held, owned):
             bound = self._generate_temp_var_name("arg")
             if not _shows_as_container(c_type):
-                steps.append(f"__typeof__({c_arg}) {bound} = {c_arg};")
+                steps.append(f"__auto_type {bound} = {c_arg};")
                 specs.append(self._print_format(arg, bound))
+                if is_owned:
+                    reprs.append(bound)  # Freed after printing, as the reprs are.
                 continue
             if isinstance(arg, ast.Name):
                 # The repr is built after the later arguments run, so read the variable then.
@@ -3532,6 +3731,15 @@ class MultiGenPythonToCConverter:
                 f'if (!{first}) multigen_sb_puts(&{sb}, ", "); {first} = false; '
                 f'{self._append_repr(arg, types[0], key_read, sb)} multigen_sb_puts(&{sb}, ": "); '
                 f'{self._append_repr(arg, types[1], value_read, sb)} }} multigen_sb_puts(&{sb}, "}}");'
+            )
+        elif c_type.endswith("*") and c_type[:-1] in self.defined_structs:
+            raise UnsupportedFeatureError(
+                f"print() of {ast.unparse(arg)} is not supported: it holds instances of '{c_type[:-1]}', "
+                + (
+                    "and a dataclass repr is not translated"
+                    if self.defined_structs[c_type[:-1]].get("is_dataclass")
+                    else "which Python prints by address"
+                )
             )
         else:
             raise UnsupportedFeatureError(
@@ -3800,8 +4008,8 @@ class MultiGenPythonToCConverter:
                 raise UnsupportedFeatureError("list.pop() takes at most one argument")
             if len(args) != 0:
                 raise UnsupportedFeatureError("list.pop(index) is not yet supported in C backend")
-            # Popping any other vec drops the element, so the returned copy would dangle.
-            if vec_type not in ("vec_int", "vec_double"):
+            # Popping any other vec drops the element, so the returned copy would dangle. An instance is never freed.
+            if vec_type not in ("vec_int", "vec_double") and not vec_type.endswith("_ptr"):
                 raise UnsupportedFeatureError(
                     f"list.pop() is only supported on list[int] and list[float], not {vec_type}"
                 )
@@ -4569,6 +4777,8 @@ class MultiGenPythonToCConverter:
         """Return the (key, value) C types of a dict type whose entries can be iterated, else None."""
         if found := _str_map(map_type):
             return "char*", found[1]
+        if map_type in _INSTANCE_MAP_VALUES:
+            return "int", _INSTANCE_MAP_VALUES[map_type]
         parts = map_type.removesuffix("*")[4:].split("_") if map_type.startswith("map_") else []
         if len(parts) == 2 and all(p in ("int", "double", "bool") for p in parts):
             return parts[0], parts[1]
@@ -5046,7 +5256,9 @@ class MultiGenPythonToCConverter:
                     return _element_read(c_type, f"{c_type}_at(&{obj}, multigen_index({index}, {c_type}_size(&{obj})))")
                 # If it's a map type, use appropriate get function
                 elif found := _str_map(c_type):
-                    return f"*(const {found[1]}*)multigen_check_key({found[0]}_get({obj}, {index}))"
+                    # A pointer value is read as `P* const*`: the instance it points to stays writable.
+                    slot = f"{found[1]} const*" if found[1].endswith("*") else f"const {found[1]}*"
+                    return f"(*({slot})multigen_check_key({found[0]}_get({obj}, {index})))"
                 elif c_type.startswith("map_"):
                     # STC map get returns a pointer to entry, need ->second for value
                     return f"((const {c_type}_value*)multigen_check_key({c_type}_get(&{obj}, {index})))->second"
@@ -5130,6 +5342,7 @@ class MultiGenPythonToCConverter:
         # Count format string placeholders and collect arguments
         format_parts: list[str] = []
         args: list[str] = []
+        owned: list[bool] = []  # An argument this f-string alone allocated, freed once formatted.
 
         for value in expr.values:
             if isinstance(value, ast.Constant):
@@ -5143,21 +5356,30 @@ class MultiGenPythonToCConverter:
                 if spec:
                     format_parts.append("%s")
                     args.append(self._format_with_spec(expr_code, value.value, spec))
+                    owned.append(False)
                 else:
                     # Expression - add placeholder
                     format_parts.append("%s")
-                    # Wrap in appropriate conversion based on type
-                    args.append(self._to_c_string_expr(expr_code, value.value))
+                    # Wrap in appropriate conversion based on type; the text is copied, so a buffer will do.
+                    args.append(self._to_c_string_expr(expr_code, value.value, scratch=True))
+                    owned.append(self._owned_string(value.value))
 
         format_string = "".join(format_parts)
 
         if len(args) == 0:
             # Plain literal: no printf involved, so '%' must not stay doubled.
             return f'"{format_string.replace("%%", "%")}"'
-        else:
-            # Use multigen_sprintf_string helper (needs to be in runtime)
-            args_str = ", ".join(args)
-            return f'multigen_sprintf_string("{format_string}", {args_str})'
+        if len(args) == 1 and not owned:
+            return f'multigen_sprintf_string("{format_string}", {args[0]})'
+        # C leaves the order of call arguments unspecified; Python evaluates fields left to right.
+        names = [self._generate_temp_var_name("field") for _ in args]
+        binds = " ".join(f"__auto_type {name} = {arg};" for name, arg in zip(names, args))
+        result = self._generate_temp_var_name("fstr")
+        frees = " ".join(f"free({name});" for name, keep in zip(names, owned) if keep)
+        return (
+            f'({{ {binds} char* {result} = multigen_sprintf_string("{format_string}", {", ".join(names)}); '
+            f"{frees} {result}; }})"
+        )
 
     _FORMAT_SPEC = re.compile(r"(?P<align>[<>^])?(?P<zero>0)?(?P<width>\d+)?(?:\.(?P<prec>\d+))?(?P<type>[dfxXobeE%])?")
 
@@ -5196,7 +5418,42 @@ class MultiGenPythonToCConverter:
         cap = 340 + max(prec, 0) + width
         return f"multigen_pyformat_float((double)({expr_code}), '{fill}', '{align}', {width}, {prec}, {type_lit}, (char[{cap}]){{0}}, {cap})"
 
-    def _to_c_string_expr(self, expr_code: str, node: ast.expr) -> str:
+    def _consuming(self, nodes: list[ast.expr], values: list[str], use: Callable[[list[str]], str]) -> str:
+        """Apply `use` to str values that only read them, then free the ones this use alone allocated.
+
+        The values are bound first, in order: C leaves the order of call arguments unspecified.
+        """
+        owned = [self._owned_string(node) for node in nodes]
+        if not any(owned):
+            return use(values)
+        names = [self._generate_temp_var_name("str") for _ in values]
+        binds = " ".join(f"__auto_type {name} = {value};" for name, value in zip(names, values))
+        result = self._generate_temp_var_name("used")
+        frees = " ".join(f"free({name});" for name, keep in zip(names, owned) if keep)
+        return f"({{ {binds} __auto_type {result} = {use(names)}; {frees} {result}; }})"
+
+    def _owned_string(self, node: ast.expr) -> bool:
+        """Report whether a str expression's C value is a heap string it alone allocated, which its user may free.
+
+        That is an f-string with a field, a str concatenation, or str() of an int or float; a literal or a
+        variable is shared.
+        """
+        if isinstance(node, ast.JoinedStr):
+            return any(isinstance(value, ast.FormattedValue) for value in node.values)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return self._is_string_type(node)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in self._fresh_str_functions:
+            return node.func.id not in self.variable_context  # A callable parameter may shadow the function.
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str":
+            return (
+                "str" not in self.function_return_types
+                and len(node.args) == 1
+                and not self._is_bool_expr(node.args[0])
+                and (self._is_int_expr(node.args[0]) or self._is_float_expr(node.args[0]))
+            )
+        return False
+
+    def _to_c_string_expr(self, expr_code: str, node: ast.expr, scratch: bool = False) -> str:
         """Wrap an expression for string formatting in C.
 
         Returns an expression that can be used as a %s argument to sprintf.
@@ -5210,6 +5467,9 @@ class MultiGenPythonToCConverter:
             # The buffer lives to the end of the enclosing block; callers that keep the result copy it.
             return f"multigen_float_repr({expr_code}, (char[32]){{0}})"
         if self._is_int_expr(node):
+            if scratch:
+                # A block-scoped buffer, as for floats: the caller copies the text before the block ends.
+                return f"multigen_pyformat_int((long long)({expr_code}), ' ', '>', 0, 0, (char[72]){{0}}, 72)"
             self.includes_needed.add('#include "multigen_string_ops.h"')
             return f"multigen_int_to_string({expr_code})"
         if _shows_as_container(_canonical_type(c_type := self._value_type(node))):
@@ -5652,9 +5912,12 @@ class MultiGenPythonToCConverter:
 
     def _comprehension_vec_type(self, element_type: str) -> str:
         """Return the list type a comprehension builds; list[str] is vec_cstr, as annotations declare it."""
-        if element_type.rstrip("*") in self.defined_structs:
-            # STC would declare vec_<Class> before the struct it holds.
-            raise UnsupportedFeatureError(f"Lists of class instances ({element_type}) are not supported")
+        if element_type.endswith("*") and element_type[:-1] in self._shared_classes:
+            _register_instance_containers(element_type[:-1])
+            return f"vec_{element_type[:-1]}_ptr"
+        if element_type in self.defined_structs:
+            # A NamedTuple is a value: vec_<NT> would be declared before its struct.
+            raise UnsupportedFeatureError(f"Lists of NamedTuples ({element_type}) are not supported")
         return _VEC_OF_ELEMENT.get(element_type) or f"vec_{self._sanitize_type_name(element_type)}"
 
     def _comprehension_types(self, generator: ast.comprehension) -> dict[str, str]:
@@ -5728,30 +5991,13 @@ class MultiGenPythonToCConverter:
 
         # Handle iteration over container variables (e.g., for x in numbers)
         elif isinstance(generator.iter, (ast.Name, ast.Attribute)):
-            container_name = self._convert_expression(generator.iter)
-            loop_var = generator.target.id
-            # Generate a clean index variable name
-            index_var = self._generate_temp_var_name("idx")
-            vec_type = self._held_type(generator.iter)
-            if not vec_type.startswith("vec_"):
-                raise UnsupportedFeatureError(
-                    f"List comprehensions over {vec_type or ast.unparse(generator.iter)} are not supported"
-                )
-            loop_code = f"for (size_t {index_var} = 0; {index_var} < {vec_type}_size(&{container_name}); {index_var}++)"
-            element = _element_read(vec_type, f"{vec_type}_at(&{container_name}, {index_var})")
-            loop_var_decl = f"{self.variable_context[loop_var]} {loop_var} = {element};\n        "
+            loop_code, loop_var_decl = self._vec_comprehension_loop(generator)
 
         else:
             raise UnsupportedFeatureError("Non-range iterables in comprehensions not yet supported")
 
         # Handle conditions (if any)
-        condition_code = ""
-        if generator.ifs:
-            if len(generator.ifs) > 1:
-                raise UnsupportedFeatureError("Multiple conditions in comprehensions not yet supported")
-
-            condition = generator.ifs[0]
-            condition_code = f"if ({self._truth(condition)}) "
+        condition_code = self._comprehension_condition(generator)
 
         # Convert the expression; vec_cstr holds STC cstr, so a str element is copied in.
         expr_str = self._convert_expression(node.elt)
@@ -5843,19 +6089,15 @@ class MultiGenPythonToCConverter:
             ):
                 prelude, header = self._range_loop(loop_var, generator.iter, set())
                 loop_code = " ".join([*prelude, header])
+            elif isinstance(generator.iter, (ast.Name, ast.Attribute)):
+                loop_code, tuple_unpacking_code = self._vec_comprehension_loop(generator)
             else:
                 raise UnsupportedFeatureError("Non-range iterables in dict comprehensions not yet supported")
         else:
             raise UnsupportedFeatureError("Only simple loop variables or 2-tuple unpacking supported in comprehensions")
 
         # Handle conditions (if any)
-        condition_code = ""
-        if generator.ifs:
-            if len(generator.ifs) > 1:
-                raise UnsupportedFeatureError("Multiple conditions in dict comprehensions not yet supported")
-
-            condition = generator.ifs[0]
-            condition_code = f"if ({self._truth(condition)}) "
+        condition_code = self._comprehension_condition(generator)
 
         # Convert the key and value expressions
         key_str = self._convert_expression(node.key)
@@ -5863,10 +6105,8 @@ class MultiGenPythonToCConverter:
 
         # Generate the comprehension code using GCC statement expression syntax
         # If we have tuple unpacking, insert the unpacking code in the loop body
-        loop_body_prefix = ""
-        if loop_var is None:
-            # Tuple unpacking case - add the unpacking code
-            loop_body_prefix = f"{tuple_unpacking_code}"
+        # The binding of the loop target: tuple unpacking, or a list element; empty for range().
+        loop_body_prefix = tuple_unpacking_code
 
         # Generate code based on whether we're using fallback or STC types
         if str_map:
@@ -5889,6 +6129,28 @@ class MultiGenPythonToCConverter:
 }})"""
 
         return comp_code
+
+    def _comprehension_condition(self, generator: ast.comprehension) -> str:
+        """Return `if (...) ` for a comprehension's `if` clauses; normalize_ast has joined several with `and`."""
+        if not generator.ifs:
+            return ""
+        if len(generator.ifs) > 1:
+            raise UnsupportedFeatureError("Several if clauses in one comprehension are not supported")
+        return f"if ({self._truth(generator.ifs[0])}) "
+
+    def _vec_comprehension_loop(self, generator: ast.comprehension) -> tuple[str, str]:
+        """Return (loop header, binding of the target) for a comprehension over a list variable or field."""
+        assert isinstance(generator.target, ast.Name)
+        vec_type = self._held_type(generator.iter)
+        if not vec_type.startswith("vec_"):
+            raise UnsupportedFeatureError(
+                f"Comprehensions over {_python_type(vec_type) or ast.unparse(generator.iter)} are not supported"
+            )
+        container, index = self._convert_expression(generator.iter), self._generate_temp_var_name("idx")
+        loop = f"for (size_t {index} = 0; {index} < {vec_type}_size(&{container}); {index}++)"
+        element = _element_read(vec_type, f"{vec_type}_at(&{container}, {index})")
+        target = generator.target.id
+        return loop, f"{self.variable_context[target]} {target} = {element};\n        "
 
     def _convert_set_comprehension(self, node: ast.SetComp) -> str:
         """Convert set comprehension to C loop with STC hset operations.
@@ -5957,13 +6219,7 @@ class MultiGenPythonToCConverter:
             raise UnsupportedFeatureError("Non-range iterables in set comprehensions not yet supported")
 
         # Handle conditions (if any)
-        condition_code = ""
-        if generator.ifs:
-            if len(generator.ifs) > 1:
-                raise UnsupportedFeatureError("Multiple conditions in set comprehensions not yet supported")
-
-            condition = generator.ifs[0]
-            condition_code = f"if ({self._truth(condition)}) "
+        condition_code = self._comprehension_condition(generator)
 
         # Convert the expression
         expr_str = self._convert_expression(node.elt)

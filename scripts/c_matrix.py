@@ -100,6 +100,13 @@ def values(value_type: str) -> list[Value]:
             "box.v",
             (f"class Src:\n    def __init__(self, v: {value_type}) -> None:\n        self.v = v",),
         ),
+        Value(
+            "element_field",
+            value_type,
+            (f"boxes: list[Src] = [Src({lit})]",),
+            "boxes[0].v",
+            (f"class Src:\n    def __init__(self, v: {value_type}) -> None:\n        self.v = v",),
+        ),
     ]
     if value_type in SCALARS:
         second = LITERALS[value_type][1]
@@ -141,6 +148,10 @@ def contexts(slot: str) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
         "field_store": (
             (f"class Holder:\n    def __init__(self, v: {slot}) -> None:\n        self.v = v",),
             ("{P}", f"h: Holder = Holder({d})", "h.v = {E}", observe(slot, "h.v")),
+        ),
+        "element_field_store": (
+            (f"class Holder:\n    def __init__(self, v: {slot}) -> None:\n        self.v = v",),
+            ("{P}", f"hs: list[Holder] = [Holder({d})]", "hs[0].v = {E}", observe(slot, "hs[0].v")),
         ),
         "method": (
             (

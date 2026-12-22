@@ -35,7 +35,6 @@ REFUSED: dict[str, str] = {
     "c108_alias_returned_param": "ys.append(i) changes an object that line",
     "c110_alias_loop_target_append": "row.append(5) changes an object that line",
     "c111_alias_push_then_grow": "row.append(2) changes an object that line",
-    "c114_list_of_instances": "list[P] holds instances of the class 'P'",
     "c115_mutated_param_rebound": "'f' mutates its parameter 'xs' and also rebinds it",
     "c116_int_as_float_list_arg": "1 is an int where a float is declared",
     "c117_int_as_float_list_return": "1 is an int where a float is declared",
@@ -84,6 +83,12 @@ REFUSED: dict[str, str] = {
     "c181_loop_over_returned_field_resized": "changes an object that line 14 gave a second name",
     "c187_generator_expression_len": "is only supported as the argument of sum(), min(), max() or sorted()",
     "c188_generator_expression_truth": "is only supported as the argument of sum(), min(), max() or sorted()",
+    "c191_field_copy_changed_through_second_name": "changes an object that line 12 gave a second name",
+    "c192_element_field_changed_through_pointer": "changes an object that line 12 gave a second name",
+    "c193_nested_field_changed_through_outer": "changes an object that line 22 gave a second name",
+    "c194_list_of_namedtuples": "containers of NamedTuples are not supported",
+    "c195_print_list_of_instances": "which Python prints by address",
+    "c196_set_of_instances": "only list[P], dict[int, P] and dict[str, P]",
     "c07_with_non_open_manager": "with is only supported for open()",
     "c09_min_mixed_int_float": "min(1, 2.5) is not supported",
     "c13_field_assigned_two_types": "Field 'v' of 'P' is assigned both",
@@ -190,7 +195,7 @@ SANITIZE_FLAGS = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "
 @pytest.mark.parametrize("program", _params())
 def test_c_probe_is_sanitizer_clean(program: Path, tmp_path: Path) -> None:
     """Built with ASan and UBSan, a probe still matches CPython and reports nothing."""
-    # Leaks are known (TODO.md: C string temporaries leak), so leak detection stays off until they are fixed.
+    # Leaks are known (TODO.md: C strings bound to names still leak), so leak detection stays off until they are fixed.
     env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1"}
     proc = _check_probe(program, tmp_path, SANITIZE_FLAGS, env)
     assert "runtime error:" not in proc.stderr, proc.stderr

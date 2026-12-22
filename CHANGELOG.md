@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 
+- **C dict comprehensions iterate a list** (`c197`). The last C entry in `KNOWN_FAILURES`, `comprehension_filters.py`, now passes.
+
+- **C lists and dicts of class instances.** `list[P]`, `dict[int, P]` and `dict[str, P]` hold pointers to the shared instances, so `for p in ps: p.x += 1`, `q = ps[0]; q.x = 0` and `d["a"].x = 1` change the one object, as in Python (`c114`, `c189`). A class may hold a list of its own instances (`c190`). Methods, fields and calls reach through elements and call results (`ps[0].bump()`, `d.get(k, p).name`). Sets of instances and containers of NamedTuples are refused (`c194`, `c196`), as are printing them (`c195`) and `in`, `index` and `remove`, which need `==`. `make test-c-matrix` reads and stores a field of a list element for every value type and form.
+
 - **C accepts six common forms it refused.** `make test-c-matrix` now crosses `t[k] += v` and `xs[-1]` with every value type and form.
   - `t[k] op= v` on list, dict, nested and field elements (`c177`). Python reads `t[k]` before it evaluates `v`, and C does too. C writes the container and key twice, so a key that calls a function is refused. So is a right side that calls a function when the target goes through a field or a row, which the call could change (`c178`, `c179`). `t[k] /= v` stays refused by the shared validator.
   - `for x in f(...)` (`c180`). The call is bound to a name first, so the alias check sees a returned field resized in the body (`c181`). A generator function's call stays refused: C collects it before the loop runs, which would reorder side effects.
@@ -147,6 +151,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
   The model over-approximates: an untracked value is a fresh symbol, a loop havocs what its body changes, and a list passed to a call or stored in a container has an unknown length. DISPROVED now means the access fails on every execution that reaches it. An access that fails only for some inputs (`a[i]` with unconstrained parameters) is UNKNOWN, since the caller may exclude those inputs. Without this rule every parameter-indexed access would be reported unsafe.
 
 ### Fixed
+
+- **C freed no string temporaries, so a loop grew by its strings every iteration.** A str that one expression allocated and only reads is now freed after use: an f-string with a field, a concatenation, `str()` of a number, or a call to a `-> str` function whose every `return` gives such a value. Uses that free it are `print`, f-string fields, concatenation, comparison, `in` and `len` (`c198`). A loop of these temporaries kept a flat peak RSS from 1e5 to 1e6 iterations, where it had grown to 82MB; `tests/test_c_memory.py` checks this. Strings bound to names, stored, or passed to user functions still leak: freeing them needs escape analysis. Freeing at the point of use was chosen over reference counting, which would add a header to every str.
+
+- **C ran f-string fields, concatenation operands and string comparison operands in unspecified order.** They were C call arguments; they are now bound in Python's left-to-right order (`c198`).
+
+- **C refuses `--prefer container_mode=generated`.** Programs with lists, dicts or sets failed to build in that mode, which no test exercised.
+
+- **C copied a container field to a local and missed a resize through another name for the instance.** `ys = a.items; b = a; b.items.append(1)` printed `len(ys)` as 0. The alias check compared paths, and `a.items` and `b.items` differ. It now treats a field of every instance of one class as one object, and a call that changes an instance as changing every field its class reaches (`c191`-`c193`). This refuses some programs whose two instances are distinct; tracking which names share an instance would accept them.
 
 - **C kept the call out of an unannotated `m = f()` that returns a `dict[str, V]`.** It declared a new empty map, so `print(m)` printed `{}` (`c185`).
 

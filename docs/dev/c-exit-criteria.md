@@ -44,12 +44,18 @@ These decisions apply to every backend. Settle them before C work fixes their be
    Operations: suite `ops` applies each operator, builtin and method to operands of each type and
    form, 5500 programs. Its first run found 994 failing programs: ill-typed `str` operands, bool
    bitwise results, `bool()`, bound f-strings, `len` of a literal, list comparison. None remain.
-4. **Zero known failures.** No `"c"` entries in `KNOWN_FAILURES` in `tests/test_compilation.py`.
-   `tests/test_c_differential_probes.py` has an empty `KNOWN_FAILURES`.
-5. **Every C item in `TODO.md` is closed,** either fixed or turned into a validation refusal.
-6. **The sanitizers run clean.** ASan and UBSan over the C differential corpus report nothing.
-   This covers the `cstr_from` leaks and signed overflow. `make test-c-sanitize` runs them:
-   all 114 accepted probes are clean with leak detection off (2026-12-18). Leaks remain open.
+4. ~~**Zero known failures.**~~ Done (2026-12-22): no `"c"` entries in `KNOWN_FAILURES` in
+   `tests/test_compilation.py`, and `tests/test_c_differential_probes.py` has an empty `KNOWN_FAILURES`.
+5. **Every C item in `TODO.md` is closed,** either fixed or turned into a validation refusal. Refused
+   forms are feature requests, listed under "C: refused forms"; they do not block this criterion.
+6. **The sanitizers run clean, and memory does not grow with loop iterations.** ASan and UBSan over the
+   C differential corpus report nothing; `make test-c-sanitize` runs them, with leak detection off
+   (Apple clang on arm64 has no LeakSanitizer). A string, container or instance that dies within a loop
+   iteration is freed in it, so peak memory does not grow with the iteration count. Values that live
+   until exit are not freed; that would need reference counting. Plan: free at end of scope, with
+   escape analysis; strings first, then local containers, then instances (2026-12-22). Done: string
+   temporaries that one expression allocates and reads (`c198`, `tests/test_c_memory.py`). Open: str
+   locals, containers, instances (`TODO.md`).
 
 ## Evidence (2026-12-18)
 
@@ -108,7 +114,7 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - ~~Bare `raise` after a nested `try` re-raises the nested exception.~~ Fixed (`c57`).
 - `**=` is not translated.
 - ~~`math` functions are raw C calls.~~ Fixed: 38 functions and 5 constants; other names are refused (`c50`-`c52`).
-- String temporaries leak (`cstr_from`, f-string results, `multigen_pyformat_str`).
+- String temporaries leak (`cstr_from`, f-string results, `multigen_pyformat_str`). Partly fixed: temporaries one expression reads are freed (`c198`).
 - ~~`sum` of an empty `list[float]` prints `0.0`.~~ Stops instead (`c55`); non-empty sums now match (`c54`).
 - ~~`set[float]` may hold both `0.0` and `-0.0`.~~ Fixed for sets and dict keys (`c28_float_zero_keys`).
 - ~~`str(float)` and f-string floats use the native C format.~~ Already Python repr (`c56_float_repr`).
@@ -149,7 +155,10 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | ~~Gap~~ Fixed | `c93` method call on a list element | `c104` |
 | Final | `c107`-`c111` a change through one of two names for a list, dict or set | C copies the header; see `aliasing.py` |
 | ~~Final~~ Fixed | `c109`, `c112`, `c113` a change through one of two names for an instance | Instances are shared by pointer (`c167`) |
-| Gap | `c114` list or dict of class instances | It was typed as a list of int |
+| ~~Gap~~ Fixed | `c114` list or dict of class instances | `c189`, `c190` |
+| Final | `c191`-`c193` a container field copied, then resized through another name for its instance | As `c107`-`c111`; fields of one class are treated as one object |
+| Gap | `c194` container of NamedTuples, `c196` set of instances | `TODO.md` |
+| Final | `c195` print() of a list of instances | Python prints addresses |
 | Final | `c172`, `c176` a container field changed through one of two names | As `c107`-`c111`; see `aliasing.py` |
 | Final | `c173` container field of a NamedTuple | C copies NamedTuples; use a class or dataclass |
 | Final | `c174`, `c175` one container passed as two arguments to a callee that changes it | One argument is a copy |

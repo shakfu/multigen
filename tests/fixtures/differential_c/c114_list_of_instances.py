@@ -1,4 +1,4 @@
-"""C114: a list of class instances is refused; it was typed as a list of int."""
+"""C114: a list of class instances; it was typed as a list of int and refused before stage 3."""
 
 
 class P:
