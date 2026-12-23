@@ -158,6 +158,14 @@ def _canonical_type(c_type: str) -> str:
 _PURE_BUILTINS = frozenset({"len", "abs", "min", "max", "ord"})
 
 
+def _may_have_effects(expr: ast.expr) -> bool:
+    """Whether evaluating expr calls anything other than a side-effect-free builtin."""
+    return any(
+        isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in _PURE_BUILTINS)
+        for n in ast.walk(expr)
+    )
+
+
 def _python_type(c_type: str) -> str:
     """Return the Python spelling of a converter type, for diagnostics."""
     c_type = _canonical_type(c_type)
@@ -2636,17 +2644,11 @@ class MultiGenPythonToCConverter:
         """Convert `t[k] op= v` to a store of `old op v`, with `old = t[k]` read before `v`, as Python does."""
         shown = ast.unparse(stmt)
 
-        def calls(node: ast.expr) -> bool:
-            return any(
-                isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in _PURE_BUILTINS)
-                for n in ast.walk(node)
-            )
-
         # C evaluates the container and key twice: to read, and to store after the value.
-        if calls(target):
+        if _may_have_effects(target):
             raise UnsupportedFeatureError(f"{shown}: bind the container and key to variables first")
         plain = isinstance(target.value, ast.Name) and isinstance(target.slice, (ast.Name, ast.Constant))
-        if not plain and calls(stmt.value):
+        if not plain and _may_have_effects(stmt.value):
             # The call could change a field or row the target names, which Python read before it.
             raise UnsupportedFeatureError(f"{shown}: bind the right side to a variable first")
         load = ast.copy_location(ast.Subscript(target.value, target.slice, ast.Load()), target)
@@ -3656,7 +3658,10 @@ class MultiGenPythonToCConverter:
                 ending = piece
         held = [_canonical_type(self._value_type(arg)) for arg in ast_args]
         owned = [self._owned_string(arg) for arg in ast_args]
-        if not any(_shows_as_container(c_type) for c_type in held) and not any(owned):
+        # C leaves the order of printf's arguments unspecified: gcc runs them right to left, clang left to right.
+        varying = [n for n in [*ast_args, *(k.value for k in keywords)] if not isinstance(n, ast.Constant)]
+        ordered = len(varying) > 1 and any(_may_have_effects(n) for n in varying)
+        if not ordered and not any(_shows_as_container(c_type) for c_type in held) and not any(owned):
             specs = [self._print_format(arg, c_arg) for arg, c_arg in zip(ast_args, converted_args)]
             return self._printf(specs, separator, ending)
         # Python evaluates every argument before it formats any: a later argument may change a list.
@@ -4838,14 +4843,14 @@ class MultiGenPythonToCConverter:
         key, default, found = (self._generate_temp_var_name(n) for n in ("key", "default", "found"))
         key_decl = "const char*" if key_type == "char*" else key_type
         if prefix := (_str_map(map_type) or ("", ""))[0]:
-            lookup = f"const {value_type}* {found} = {prefix}_get({obj}, {key});"
+            lookup = f"{value_type} const* {found} = {prefix}_get({obj}, {key});"
         else:
             stc = map_type.removesuffix("*")
             ref = obj if map_type.endswith("*") else f"&{obj}"
             entry = self._generate_temp_var_name("entry")
             lookup = (
                 f"const {stc}_value* {entry} = {stc}_get({ref}, {key}); "
-                f"const {value_type}* {found} = {entry} ? &{entry}->second : NULL;"
+                f"{value_type} const* {found} = {entry} ? &{entry}->second : NULL;"
             )
         return (
             f"({{ {key_decl} {key} = {args[0]}; {value_type} {default} = {args[1]}; {lookup} "
