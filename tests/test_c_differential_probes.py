@@ -12,7 +12,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from right_to_left import right_to_left
 
+from multigen.backends.c.builder import CBuilder
 from multigen.pipeline import BuildMode, MultiGenPipeline, PipelineConfig
 
 FIXTURES = Path(__file__).parent / "fixtures" / "differential_c"
@@ -66,7 +68,6 @@ REFUSED: dict[str, str] = {
     "c146_str_compared_with_number": "name() == 1 compares a str with a number",
     "c147_str_times_int": "a * 2 is not supported for operands str and int",
     "c148_invert_float": "~x is not supported for an operand float",
-    "c149_compare_lists": "a == b compares containers, which is not supported",
     "c150_index_literal": "[3, 1, 2][1] indexes a literal",
     "c156_dict_comprehension_float_key": "builds a dict[float, int]",
     "c157_index_call_result": "s.split()[1] indexes a call's result",
@@ -89,6 +90,10 @@ REFUSED: dict[str, str] = {
     "c194_list_of_namedtuples": "containers of NamedTuples are not supported",
     "c195_print_list_of_instances": "which Python prints by address",
     "c196_set_of_instances": "only list[P], dict[int, P] and dict[str, P]",
+    "c208_delete_name": "del takes a list or dict element",
+    "c209_exception_object": "a caught exception can only be read as text",
+    "c210_compare_nested_lists": "compares containers, which is not supported",
+    "c211_element_read_before_change": "is read before an operand that may replace it",
     "c07_with_non_open_manager": "with is only supported for open()",
     "c09_min_mixed_int_float": "min(1, 2.5) is not supported",
     "c13_field_assigned_two_types": "Field 'v' of 'P' is assigned both",
@@ -100,8 +105,8 @@ REFUSED: dict[str, str] = {
     "s08_unhandled_builtin": "Built-in divmod() is not supported",
 }
 
-# Programs whose last print needs a value C does not represent: an int beyond 64 bits, or a
-# complex number. Keyed by fixture stem; the value is a substring of the stderr message.
+# Programs whose last print needs what C does not reproduce: an int beyond 64 bits, a complex
+# number, or a text that varies between CPython versions. Keyed by fixture stem; the value is a substring of the stderr message.
 # C must print every earlier line, then stop with exit status 1.
 STOPS: dict[str, str] = {
     "c29_overflow_uncatchable": "int result of * needs more than 64 bits",
@@ -117,11 +122,15 @@ STOPS: dict[str, str] = {
     "c48_stop_complex_pow": "multigen: a negative float to a non-integer power is complex",
     "c49_stop_int_pow_negative": "multigen: int ** negative int gives a float",
     "c66_stop_chr_surrogate": "multigen: chr() of a surrogate has no UTF-8 encoding",
+    "c212_stop_exception_text": "may differ from CPython's",
+    "c213_stop_dict_changed_same_size": "a dict's keys changed during iteration",
     "c52_stop_math_floor_beyond_64_bits": "int result of a float conversion needs more than 64 bits",
     "c55_stop_float_sum_empty": "multigen: sum() of an empty list[float] is the int 0",
 }
 
-PROBES = sorted(p for p in FIXTURES.glob("*.py") if p.stem not in REFUSED)
+# examples/demo_c.py shows users what works today, so it must keep building and matching CPython.
+DEMO = Path(__file__).parent.parent / "examples" / "demo_c.py"
+PROBES = [*sorted(p for p in FIXTURES.glob("*.py") if p.stem not in REFUSED), DEMO]
 
 # Known failures, keyed by fixture stem. strict=True turns a fix into an XPASS
 # failure, so an entry must be deleted once its probe passes.
@@ -186,6 +195,39 @@ def test_c_probe_matches_cpython(program: Path, tmp_path: Path) -> None:
     _check_probe(program, tmp_path)
 
 
+# Programs that depend on evaluation order. MULTIGEN_RIGHT_TO_LEFT=1 checks every probe instead.
+ORDERED = {
+    "c102_mutated_params",
+    "c198_string_temporaries_in_order",
+    "c199_evaluation_order",
+    "c205_list_methods",
+    "c206_dict_methods",
+    "c61_loop_else",
+    "c69_module_constants",
+    "c82_classes",
+    "c83_lists",
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "program",
+    [p for p in PROBES if p.stem in ORDERED or os.environ.get("MULTIGEN_RIGHT_TO_LEFT")],
+    ids=lambda p: p.stem,
+)
+def test_c_probe_ignores_argument_order(program: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe matches CPython even when the compiler runs call arguments right to left."""
+    build = CBuilder.compile_direct
+
+    def build_right_to_left(self: CBuilder, source_file: str, output_dir: str, **kwargs: object) -> bool:
+        source = Path(source_file)
+        source.write_text(right_to_left(source.read_text()))
+        return build(self, source_file, output_dir, **kwargs)
+
+    monkeypatch.setattr(CBuilder, "compile_direct", build_right_to_left)
+    _check_probe(program, tmp_path)
+
+
 # Criterion 6 of docs/dev/c-exit-criteria.md. Opt-in (`make test-c-sanitize`): it rebuilds every probe.
 SANITIZE_FLAGS = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-g", "-O1"]
 
@@ -195,7 +237,7 @@ SANITIZE_FLAGS = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "
 @pytest.mark.parametrize("program", _params())
 def test_c_probe_is_sanitizer_clean(program: Path, tmp_path: Path) -> None:
     """Built with ASan and UBSan, a probe still matches CPython and reports nothing."""
-    # Leaks are known (TODO.md: C strings bound to names still leak), so leak detection stays off until they are fixed.
+    # Objects that several holders share are not freed (docs/dev/c-exit-criteria.md), so leak detection stays off.
     env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1"}
     proc = _check_probe(program, tmp_path, SANITIZE_FLAGS, env)
     assert "runtime error:" not in proc.stderr, proc.stderr

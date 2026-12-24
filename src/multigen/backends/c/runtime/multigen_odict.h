@@ -38,6 +38,7 @@ typedef struct {
     MGEN_ODICT_M(_value)* data;
     intptr_t size;
     intptr_t capacity;
+    intptr_t removals;
     MGEN_ODICT_INDEX index;
 } MGEN_ODICT_T;
 
@@ -46,7 +47,7 @@ typedef struct {
     MGEN_ODICT_M(_value)* ref;
     MGEN_ODICT_M(_value)* end;
     const MGEN_ODICT_T* map;
-    intptr_t size;
+    intptr_t size, removals;
 } MGEN_ODICT_M(_iter);
 
 static inline intptr_t MGEN_ODICT_M(_size)(const MGEN_ODICT_T* self) {
@@ -89,7 +90,7 @@ static inline MGEN_ODICT_M(_value)* MGEN_ODICT_M(_insert_or_assign)(MGEN_ODICT_T
 }
 
 static inline MGEN_ODICT_M(_iter) MGEN_ODICT_M(_begin)(const MGEN_ODICT_T* self) {
-    MGEN_ODICT_M(_iter) it = {self->size ? self->data : NULL, self->data + self->size, self, self->size};
+    MGEN_ODICT_M(_iter) it = {self->size ? self->data : NULL, self->data + self->size, self, self->size, self->removals};
     return it;
 }
 
@@ -97,9 +98,33 @@ static inline void MGEN_ODICT_M(_next)(MGEN_ODICT_M(_iter)* it) {
     if (it->map->size != it->size) {
         MGEN_RAISE(MGEN_ERROR_RUNTIME, "dictionary changed size during iteration");
     }
+    if (it->map->removals != it->removals) {
+        mgen_unsupported("a dict's keys changed during iteration");
+    }
     if (++it->ref == it->end) {
         it->ref = NULL;
     }
+}
+
+/* Entries after the key move down one place, so the cost grows with their number. */
+static inline bool MGEN_ODICT_M(_erase)(MGEN_ODICT_T* self, MGEN_ODICT_K key) {
+    const MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _value)* slot = MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _get)(&self->index, key);
+    if (!slot) return false;
+    intptr_t at = slot->second;
+    MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _erase)(&self->index, key);
+    self->size--;
+    self->removals++;
+    for (; at < self->size; at++) {
+        self->data[at] = self->data[at + 1];
+        MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _get_mut)(&self->index, self->data[at].first)->second = at;
+    }
+    return true;
+}
+
+static inline void MGEN_ODICT_M(_clear)(MGEN_ODICT_T* self) {
+    MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _clear)(&self->index);
+    self->size = 0;
+    self->removals++;
 }
 
 static inline void MGEN_ODICT_M(_drop)(MGEN_ODICT_T* self) {

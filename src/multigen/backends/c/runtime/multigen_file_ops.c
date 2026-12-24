@@ -386,7 +386,7 @@ multigen_error_t multigen_with_file(const char* filename, const char* mode,
 
 static void raise_io_error(void) {
     int err = errno ? errno : EIO;
-    MGEN_RAISE(multigen_errno_to_error(err), strerror(err));
+    mgen_throw(multigen_errno_to_error(err), strerror(err));
 }
 
 long long multigen_file_write(FILE* f, const char* s) {
@@ -402,7 +402,7 @@ long long multigen_file_write(FILE* f, const char* s) {
 static char* read_text(FILE* f, int one_line) {
     size_t cap = 256, n = 0;
     char* buf = malloc(cap);
-    if (!buf) MGEN_RAISE(MGEN_ERROR_MEMORY, "Failed to allocate read buffer");
+    if (!buf) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate read buffer");
     int c;
     while ((c = getc(f)) != EOF) {
         if (c == '\r') {
@@ -414,7 +414,7 @@ static char* read_text(FILE* f, int one_line) {
             char* grown = realloc(buf, cap *= 2);
             if (!grown) {
                 free(buf);
-                MGEN_RAISE(MGEN_ERROR_MEMORY, "Failed to grow read buffer");
+                mgen_throw(MGEN_ERROR_MEMORY, "Failed to grow read buffer");
             }
             buf = grown;
         }

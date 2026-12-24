@@ -218,6 +218,8 @@ _SUPPORTED_EXCEPTIONS_HINT = f"Use one of: {', '.join(sorted(SUPPORTED_EXCEPTION
 # Forms refused here unless the profile permits them (StaticProfile.permitted_forms).
 FORM_TRY_ELSE = "try_else"
 FORM_EXCEPT_TUPLE = "except_tuple"
+FORM_EXCEPT_AS = "except_as"
+FORM_DELETE_ITEM = "delete_item"
 FORM_LOOP_OVER_CALL = "loop_over_call"
 FORM_NEGATIVE_INDEX = "negative_index"
 
@@ -518,6 +520,8 @@ class StaticPythonSubsetValidator:
             return result
 
         if not recognised:
+            if FORM_DELETE_ITEM in self.permitted_forms and isinstance(node, (ast.Delete, ast.Del)):
+                return result  # The backend takes `del c[k]` and refuses the other targets.
             if node_type not in STRUCTURAL_AST_NODES:
                 # Unrecognised construct: reject rather than let it reach a
                 # backend that will either fail late or silently drop it.
@@ -756,7 +760,7 @@ class StaticPythonSubsetValidator:
             name="Lists",
             tier=SubsetTier.TIER_2_STRUCTURED,
             status=FeatureStatus.PARTIALLY_SUPPORTED,
-            description="Lists as arrays with size tracking",
+            description="Lists as arrays with size tracking. The `c` profile also accepts `del xs[i]` and `del d[k]`",
             ast_nodes=[ast.List],
             validator=self._validate_list,
             constraints=["Fixed size or bounded growth", "Homogeneous element types"],
@@ -923,7 +927,7 @@ class StaticPythonSubsetValidator:
             description=(
                 "try/except on the built-in exception names, raised as `raise ValueError(...)`. "
                 "`else`, `finally`, `except ... as e` and `except (A, B)` are refused: no backend translates "
-                "them correctly. The `c` profile accepts `else` and `except (A, B)`"
+                "them correctly. The `c` profile accepts `else`, `except (A, B)`, and `as e` where `e` is read as text"
             ),
             ast_nodes=[ast.Try, ast.Raise, ast.ExceptHandler],
             diagnose=self._diagnose_exception_handling,
@@ -1289,7 +1293,7 @@ class StaticPythonSubsetValidator:
             return None
 
         if isinstance(node, ast.ExceptHandler):
-            if node.name:
+            if node.name and FORM_EXCEPT_AS not in self.permitted_forms:
                 return refuse("except ... as name is not supported", "Remove the `as` binding.")
             if node.type is None:
                 return None

@@ -310,8 +310,8 @@ def test_conditional(text: str) -> str:
         c_code = self.converter.convert_code(python_code)
 
         assert 'if ((multigen_str_find(text, "hello") >= 0))' in c_code
-        assert "return multigen_str_upper(text);" in c_code
-        assert "return multigen_str_lower(text);" in c_code
+        assert "return mgen_str_return(&__mgen_scope, multigen_str_upper(text));" in c_code
+        assert "return mgen_str_return(&__mgen_scope, multigen_str_lower(text));" in c_code
 
     def test_string_methods_in_loops(self):
         """Test string methods used in loops."""
@@ -325,7 +325,7 @@ def test_loop() -> str:
         c_code = self.converter.convert_code(python_code)
 
         assert "for (long long i = 0; i < 3; i += 1)" in c_code
-        assert "result = multigen_str_upper(result);" in c_code
+        assert "mgen_str_set(&result, multigen_str_upper(result), __mgen_scope.mark);" in c_code
 
     def test_string_methods_with_oop(self):
         """Test string methods used with object-oriented features."""

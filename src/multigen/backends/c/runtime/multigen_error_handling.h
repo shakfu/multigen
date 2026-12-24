@@ -133,7 +133,40 @@ const char* multigen_error_name(multigen_error_t code);
 typedef struct {
     jmp_buf env;
     int active;
+    size_t temps;  // What the try block had made and owned when it began; a throw drops the rest.
+    struct mgen_owner* owners;
 } mgen_exception_context_t;
+
+// Strings and containers the running statement made and has not freed; see multigen_scope.h.
+typedef struct {
+    void* memory;
+    void (*drop)(void*);  // Frees what a container holds; NULL for a string.
+} mgen_temp_t;
+
+typedef struct {
+    mgen_temp_t* items;
+    size_t count, capacity;
+} mgen_temps_t;
+
+extern mgen_temps_t mgen_temps;
+void mgen_temps_add(void* memory, void (*drop)(void*));
+
+static inline void mgen_temps_release(size_t mark) {
+    while (mgen_temps.count > mark) {
+        mgen_temp_t temp = mgen_temps.items[--mgen_temps.count];
+        if (temp.drop) temp.drop(temp.memory);
+        free(temp.memory);
+    }
+}
+
+// A local that owns heap memory. The nodes live on the C stack, innermost first.
+typedef struct mgen_owner {
+    void* object;
+    void (*drop)(void*);
+    struct mgen_owner* outer;
+} mgen_owner_t;
+
+extern mgen_owner_t* mgen_owners;
 
 // Global exception stack
 extern mgen_exception_context_t mgen_exception_stack[MGEN_MAX_TRY_DEPTH];
@@ -155,9 +188,14 @@ int mgen_try_push(void);
 void mgen_try_pop(void);
 
 /**
- * Throw an exception
+ * Throw an exception whose message may differ from CPython's: a program that reads it stops.
  */
 void mgen_throw(multigen_error_t type, const char* message);
+
+/**
+ * Throw an exception whose message is what str() of the Python exception returns.
+ */
+void mgen_raise(multigen_error_t type, const char* message);
 
 /**
  * Get current exception type (for catch blocks)
@@ -177,10 +215,18 @@ void mgen_rethrow(void);
 /* The exception a handler caught. A nested handler replaces the current one, so each handler keeps a copy. */
 typedef struct {
     multigen_error_t type;
-    char message[256];
+    int exact;  // The message is CPython's.
+    char* message;
 } mgen_caught_t;
 
 mgen_caught_t mgen_catch_current(void);
+void mgen_caught_drop(void* caught);
+
+/* str(e) of a caught exception. Stops the program if the text is not CPython's. */
+char* mgen_caught_text(const mgen_caught_t* caught);
+
+/* A bare `raise` in the handler that caught it. */
+void mgen_raise_again(const mgen_caught_t* caught);
 
 /**
  * Stop the program: an int result needs more than 64 bits.
@@ -226,9 +272,8 @@ __attribute__((cold)) _Noreturn void mgen_unsupported(const char* message);
         } \
     } while(0)
 
-// Convenience macro for raising exceptions
 #define MGEN_RAISE(exception_type, message) \
-    mgen_throw((exception_type), (message))
+    mgen_raise((exception_type), (message))
 
 // Map Python exception names to C error codes
 #define MGEN_ZERO_DIVISION_ERROR MGEN_ERROR_ZERO_DIVISION

@@ -227,13 +227,22 @@ def test_exception_forms(body, valid):
         ("try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\n", True),
         ("try:\n    pass\nexcept (ValueError, KeyError):\n    pass\n", True),
         ("try:\n    pass\nexcept (ValueError, OSError):\n    pass\n", False),
-        ("try:\n    pass\nexcept (ValueError, KeyError) as e:\n    pass\n", False),
+        ("try:\n    pass\nexcept (ValueError, KeyError) as e:\n    pass\n", True),
         ("try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\nfinally:\n    pass\n", False),
     ],
 )
 def test_c_profile_permits_its_exception_forms(body, valid):
-    """The c profile accepts try/else and tuple handlers; the other refusals stand."""
+    """The c profile accepts try/else, tuple handlers and `as e`; the other refusals stand."""
     from multigen.frontend.static_profile import get_profile
 
     code = "def f() -> None:\n" + "".join(f"    {line}\n" for line in body.splitlines())
     assert StaticValidator(get_profile("c")).validate_code(code).is_valid is valid
+
+
+def test_only_the_c_profile_permits_del_of_an_element():
+    """No other backend translates `del xs[i]`."""
+    from multigen.frontend.static_profile import get_profile
+
+    code = "def f(xs: list[int]) -> None:\n    del xs[0]\n"
+    assert StaticValidator(get_profile("c")).validate_code(code).is_valid
+    assert not StaticValidator().validate_code(code).is_valid

@@ -723,7 +723,7 @@ def handle_error() -> str:
         x: int = 1 // 0
         return "ok"
     except ValueError as e:
-        return "error"
+        return str(e)
 """
         c_code = self.converter.convert_code(python_code)
 
@@ -731,7 +731,7 @@ def handle_error() -> str:
         assert "MGEN_CATCH" in c_code
         # The handler's own copy: a nested handler would replace the runtime's current exception.
         assert "mgen_caught_t __mgen_caught = mgen_catch_current();" in c_code
-        assert "const char* e = __mgen_caught.message;" in c_code
+        assert "mgen_caught_text(&__mgen_caught)" in c_code
 
     def test_bare_raise_rethrows_its_handlers_exception(self) -> None:
         """A bare raise re-raises its own handler's exception, not one a nested handler caught."""
@@ -746,7 +746,7 @@ def f() -> None:
             pass
         raise
 """)
-        assert "mgen_throw(__mgen_caught.type, __mgen_caught.message);" in c_code
+        assert "mgen_raise_again(&__mgen_caught);" in c_code
 
     def test_bare_raise_outside_handler_refused(self) -> None:
         """CPython resolves it at run time; C would re-raise a stale exception."""

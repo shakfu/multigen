@@ -23,6 +23,11 @@ These decisions apply to every backend. Settle them before C work fixes their be
   `static_profile.py` is stale for C; `strict-static` still excludes exceptions for all backends.
   The `math` functions follow CPython's domain and range errors (`c50`-`c52`).
 
+- ~~**Evaluation order.**~~ Operands and arguments run left to right, as in Python, wherever one has an
+  effect that shows (`effects.py`, `c199`, `c204`). `tests/right_to_left.py` rewrites the C so that call
+  arguments run right to left; `MULTIGEN_RIGHT_TO_LEFT=1` checks every probe that way. Not kept: which of two
+  exceptions is raised first when both operands raise, as in `f(1 // 0, xs[9])`.
+
 ## Criteria
 
 1. **No wrong answers.** If the `c` profile accepts a program, the program builds.
@@ -51,11 +56,16 @@ These decisions apply to every backend. Settle them before C work fixes their be
 6. **The sanitizers run clean, and memory does not grow with loop iterations.** ASan and UBSan over the
    C differential corpus report nothing; `make test-c-sanitize` runs them, with leak detection off
    (Apple clang on arm64 has no LeakSanitizer). A string, container or instance that dies within a loop
-   iteration is freed in it, so peak memory does not grow with the iteration count. Values that live
-   until exit are not freed; that would need reference counting. Plan: free at end of scope, with
-   escape analysis; strings first, then local containers, then instances (2026-12-22). Done: string
-   temporaries that one expression allocates and reads (`c198`, `tests/test_c_memory.py`). Open: str
-   locals, containers, instances (`TODO.md`).
+   iteration is freed in it, so peak memory does not grow with the iteration count. Done for values with
+   one owner (2026-12-24): string temporaries, str locals and fields, and lists, dicts, sets and instances
+   that one local or field holds (`c198`, `c201`-`c204`, `tests/test_c_memory.py`). `ownership.py` decides
+   who owns what; `multigen_scope.h` frees it. An object lives until exit when a second holder may outlive
+   the first:
+   - a list, dict or set that a function returns after receiving it as an argument;
+   - an instance stored in another object's list, or as a dict value;
+   - an element that `del`, or `pop()` of a list of lists or instances, removes;
+   - an object a `for` target or a second local keeps after its owner changes.
+   A loop that creates such objects still grows. Freeing them needs reference counting or a tracing collector.
 
 ## Evidence (2026-12-18)
 
@@ -103,7 +113,11 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
   Also fixed: `d[k] = v` kept the old value of an int key; adding a key during iteration now raises
   `RuntimeError` (`c25_dict_changed_during_iteration`).
 - ~~Containers of `bool` print `1`/`0`.~~ Refused (`c53_bool_in_container`); support is in `TODO.md`.
-- Dict methods other than `keys`/`values`/`items`, `del d[k]`, and comprehensions over a dict are refused.
+- List methods, `sort(reverse=...)`, `==` on lists of `int`, `float` or `str`, dict `pop`, `setdefault`, `update`, `clear`,
+  and `del c[k]` are translated (`c205`, `c206`). Still refused: `sort(key=...)`, `list.copy`, `dict.popitem`, `del xs[i:j]`,
+  and comprehensions over a dict.
+- `except X as e` gives `str(e)` (`c207`). A text that varies between CPython versions, such as that of `1 // 0`, stops the
+  program when it is read (`c212`).
 - Type gaps: unannotated retyping keeps the first type.
   ~~`f([1, 2])` to `list[float]`~~ refused (`c116`).
   ~~An expression of unknown type is typed `int`.~~ Refused; a call to a function defined later is typed
@@ -112,9 +126,9 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - Reassigning a list parameter emits `a = {0};`.
 - ~~Names that collide with libc or runtime functions.~~ Renamed when bound (`c58_library_names`).
 - ~~Bare `raise` after a nested `try` re-raises the nested exception.~~ Fixed (`c57`).
-- `**=` is not translated.
+- ~~`**=` is not translated.~~ Fixed.
 - ~~`math` functions are raw C calls.~~ Fixed: 38 functions and 5 constants; other names are refused (`c50`-`c52`).
-- String temporaries leak (`cstr_from`, f-string results, `multigen_pyformat_str`). Partly fixed: temporaries one expression reads are freed (`c198`).
+- ~~String temporaries leak.~~ Fixed (`c198`, `c201`).
 - ~~`sum` of an empty `list[float]` prints `0.0`.~~ Stops instead (`c55`); non-empty sums now match (`c54`).
 - ~~`set[float]` may hold both `0.0` and `-0.0`.~~ Fixed for sets and dict keys (`c28_float_zero_keys`).
 - ~~`str(float)` and f-string floats use the native C format.~~ Already Python repr (`c56_float_repr`).
@@ -170,5 +184,10 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | Gap | `c156` dict comprehension with float keys | `TODO.md` |
 | Gap | `c157` index of a call's result | `TODO.md` |
 | Gap | `c159` non-int element under a bare `list`, `dict` or `set` annotation | `TODO.md` |
+| Final | `c208` `del` of a name or a slice | C has no unbound locals; `del xs[i:j]` is a gap |
+| Final | `c209` a caught exception used other than as text | C keeps its type and text only |
+| ~~Gap~~ Fixed | `c149` `==` of two lists of `int`, `float` or `str` | `c205` |
+| Gap | `c210` `==` of other containers | |
+| Final | `c211` a row, or a field a method rebinds, read before an operand that may replace it | Bind it to a variable |
 | Final | `c94`, `c95` `TypeVar` | Refused for every backend; use concrete types |
 | Final | `c96`-`c99` forms the row notes exclude | Two `for` clauses, `with` without `as` or with two managers, `!r` |

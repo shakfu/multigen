@@ -431,9 +431,9 @@ char* multigen_str_replace(const char* s, const char* old, const char* new_str) 
 }
 
 multigen_string_array_t* multigen_str_split(const char* s, const char* sep) {
+    if (sep && !*sep) mgen_raise(MGEN_ERROR_VALUE, "empty separator");
     multigen_string_array_t* result = multigen_string_array_new();
     if (!result) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate list");
-    if (sep && !*sep) mgen_throw(MGEN_ERROR_VALUE, "empty separator");
     unsigned c;
     if (sep) {
         // Exact separator: every occurrence splits, so empty fields are kept.
@@ -474,7 +474,7 @@ char* multigen_str_char_at(const char* p) {
 char* multigen_str_index(const char* s, long long index) {
     long long size = multigen_str_len(s);
     if (index < 0) index += size;
-    if (index < 0 || index >= size) mgen_throw(MGEN_ERROR_INDEX, "string index out of range");
+    if (index < 0 || index >= size) mgen_raise(MGEN_ERROR_INDEX, "string index out of range");
     const char* p = s + cp_offset(s, index);
     unsigned cp;
     return dup_range(p, utf8_decode(p, &cp));
@@ -572,8 +572,14 @@ long long multigen_str_to_int(const char* s) {
     }
     char message[256];
     if (digits == 0 || *p != '\0') {
-        snprintf(message, sizeof(message), "invalid literal for int() with base 10: '%s'", s);
-        mgen_throw(MGEN_ERROR_VALUE, message);
+        multigen_sb_t sb = {0};
+        multigen_sb_str_repr(&sb, s);
+        char* shown = multigen_sb_finish(&sb);
+        size_t length = strlen(shown);
+        snprintf(message, sizeof(message), "invalid literal for int() with base 10: %.200s", shown);
+        free(shown);
+        // CPython cuts the literal at 200 characters; this cuts bytes.
+        (length <= 200 ? mgen_raise : mgen_throw)(MGEN_ERROR_VALUE, message);
     }
     if (overflow) {
         snprintf(message, sizeof(message), "int() of '%s' needs more than 64 bits", s);

@@ -3,7 +3,7 @@ BENCHMARK_RESULTS_DIR := build/benchmark_results
 # Makefile for MultiGen development
 
 .PHONY: help install test test-unit test-integration test-translation \
-		test-py2c test-benchmark test-build test-memory-llvm test-c-sanitize test-c-matrix clean lint lint-fix format format-check typecheck \
+		test-py2c test-benchmark test-build test-memory-llvm test-c-sanitize test-c-matrix demo clean lint lint-fix format format-check typecheck \
 		build docs docs-clean docs-serve docs-deploy docs-syntax capabilities unicode-tables benchmark benchmark-algorithms \
 		benchmark-data-structures benchmark-report benchmark-clean qa snap \
 		check check-dist publish-test publish
@@ -16,6 +16,9 @@ help:
 	@echo "Setup:"
 	@echo "  install       Install development dependencies"
 	@echo "  install-dev   Install with all development extras"
+	@echo ""
+	@echo "Demo:"
+	@echo "  demo          Compile examples/demo_c.py to C, run it and compare with CPython"
 	@echo ""
 	@echo "Testing:"
 	@echo "  test          Run all tests with pytest"
@@ -201,6 +204,14 @@ docs-serve:
 
 docs-deploy:
 	@uv run mkdocs gh-deploy --force
+
+# Feature tour of the C backend
+demo:
+	@mkdir -p build/demo
+	@uv run multigen --build-dir build/demo build -t c examples/demo_c.py
+	@build/demo/demo_c | tee build/demo/c.txt
+	@uv run python examples/demo_c.py > build/demo/python.txt
+	@diff build/demo/python.txt build/demo/c.txt && echo && echo "Output matches CPython."
 
 # Development utilities
 run-examples:

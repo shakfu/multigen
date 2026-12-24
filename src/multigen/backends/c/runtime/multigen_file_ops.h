@@ -128,7 +128,7 @@ multigen_error_t multigen_write_file(const char* filename, const char* content);
 multigen_error_t multigen_append_file(const char* filename, const char* content);
 
 /**
- * Methods of a text file opened by `with open(...) as f`. Errors raise via MGEN_RAISE.
+ * Methods of a text file opened by `with open(...) as f`. Errors raise via mgen_throw.
  * Reads translate "\r\n" and "\r" to "\n", as Python's text mode does, and return heap strings.
  * write returns the number of code points written, as Python's does.
  */

@@ -164,6 +164,11 @@ multigen --target haskell build my_script.py \
   --prefer strict_data_types=true
 ```
 
+### Demo
+
+[`examples/demo_c.py`](examples/demo_c.py) tours the Python features the C backend compiles today.
+`make demo` compiles and runs it, then compares its output with CPython's.
+
 ## Preference System
 
 MultiGen features a preference system that allows you to choose between **cross-language consistency** (default) and **language-specific idiomatic optimizations**.

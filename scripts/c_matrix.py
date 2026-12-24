@@ -281,7 +281,8 @@ def op_table() -> list[tuple[str, str, tuple[str, ...], str]]:
     ]
     for op in ("==", "!=", "<", "<=", ">", ">="):
         table += [(op, f"{{a}} {op} {{b}}", pair, "scalar") for pair in pairs]
-        table += [(op, f"{{a}} {op} {{b}}", ("list[int]", "list[int]"), "scalar")]
+        if op not in ("==", "!="):
+            table += [(op, f"{{a}} {op} {{b}}", ("list[int]", "list[int]"), "scalar")]
     for op in ("and", "or"):
         table += [(op, f"{{a}} {op} {{b}}", pair, "scalar") for pair in pairs]
     for op in ("in", "not in"):
@@ -314,7 +315,20 @@ def op_table() -> list[tuple[str, str, tuple[str, ...], str]]:
     table += [("round2", "round({a}, 1)", (t,), "scalar") for t in NUMERIC]
     for fn in ("int", "float", "str", "bool"):
         table += [(f"{fn}_of", f"{fn}({{a}})", (t,), "scalar") for t in SCALARS]
-    table += [("sorted", "sorted({a})", (t,), "list") for t in ("list[int]", "list[float]", "list[str]")]
+    lists = {"list[int]": "int", "list[float]": "float", "list[str]": "str"}
+    table += [("sorted", "sorted({a})", (t,), "list") for t in lists]
+    table += [("sorted_reverse", "sorted({a}, reverse=True)", (t,), "list") for t in lists]
+    for op in ("==", "!="):
+        table += [(op, f"{{a}} {op} {{b}}", pair, "scalar") for pair in itertools.product(lists, repeat=2)]
+    for method in ("index", "count"):
+        table += [
+            (f"list_{method}", f"{{a}}.{method}({{b}})", pair, "scalar") for pair in itertools.product(lists, SCALARS)
+        ]
+    table += [("pop", "{a}.pop()", (t,), "scalar") for t in lists]
+    table += [("pop_at", "{a}.pop({b})", pair, "scalar") for pair in itertools.product(lists, SCALARS)]
+    table += [("dict_pop", "{a}.pop({b})", ("dict[str, int]", t), "scalar") for t in SCALARS]
+    table += [("dict_pop_default", '{a}.pop("b", {b})', ("dict[str, int]", t), "scalar") for t in SCALARS]
+    table += [("setdefault", '{a}.setdefault("z", {b})', ("dict[str, int]", t), "scalar") for t in SCALARS]
     table += [
         ("upper", "{a}.upper()", ("str",), "scalar"),
         ("strip", "{a}.strip()", ("str",), "scalar"),

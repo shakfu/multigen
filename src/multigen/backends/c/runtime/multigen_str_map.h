@@ -55,6 +55,7 @@ typedef struct {
     MGEN_STR_MAP_ENTRY** buckets;
     size_t bucket_count;
     size_t size;
+    size_t removals;
     MGEN_STR_MAP_ENTRY* first;
     MGEN_STR_MAP_ENTRY* last;
 } MGEN_STR_MAP_M(_t);
@@ -64,7 +65,7 @@ static inline MGEN_STR_MAP_M(_t) * MGEN_STR_MAP_M(_new)(void) {
     map->bucket_count = 16;
     map->buckets = (MGEN_STR_MAP_ENTRY**)multigen_str_map_alloc(NULL, map->bucket_count * sizeof *map->buckets);
     memset(map->buckets, 0, map->bucket_count * sizeof *map->buckets);
-    map->size = 0;
+    map->size = map->removals = 0;
     map->first = map->last = NULL;
     return map;
 }
@@ -148,24 +149,32 @@ static inline bool MGEN_STR_MAP_M(_remove)(MGEN_STR_MAP_M(_t) * map, const char*
     free(entry->key);
     free(entry);
     map->size--;
+    map->removals++;
     return true;
+}
+
+static inline bool MGEN_STR_MAP_M(_erase)(MGEN_STR_MAP_M(_t) * map, const char* key) {
+    return MGEN_STR_MAP_M(_remove)(map, key);
 }
 
 /* Iterates in insertion order; keeps the size because Python raises if a loop body adds a key. */
 typedef struct {
     MGEN_STR_MAP_ENTRY* ref;
     const MGEN_STR_MAP_M(_t) * map;
-    size_t size;
+    size_t size, removals;
 } MGEN_STR_MAP_M(_iter);
 
 static inline MGEN_STR_MAP_M(_iter) MGEN_STR_MAP_M(_begin)(const MGEN_STR_MAP_M(_t) * map) {
-    MGEN_STR_MAP_M(_iter) it = {map->first, map, map->size};
+    MGEN_STR_MAP_M(_iter) it = {map->first, map, map->size, map->removals};
     return it;
 }
 
 static inline void MGEN_STR_MAP_M(_next)(MGEN_STR_MAP_M(_iter) * it) {
     if (it->map->size != it->size) {
         MGEN_RAISE(MGEN_ERROR_RUNTIME, "dictionary changed size during iteration");
+    }
+    if (it->map->removals != it->removals) {
+        mgen_unsupported("a dict's keys changed during iteration");  // it->ref may be freed.
     }
     it->ref = it->ref->order_next;
 }
@@ -183,6 +192,7 @@ static inline void MGEN_STR_MAP_M(_clear)(MGEN_STR_MAP_M(_t) * map) {
     }
     memset(map->buckets, 0, map->bucket_count * sizeof *map->buckets);
     map->size = 0;
+    map->removals++;
     map->first = map->last = NULL;
 }
 

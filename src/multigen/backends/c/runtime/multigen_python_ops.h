@@ -76,17 +76,24 @@ long long multigen_slice_adjust(long long length, bool has_start, long long star
 // chr(): a new UTF-8 string; ValueError outside range(0x110000).
 char* multigen_chr(long long code);
 
+/* A stable merge sort, as list.sort() is; with reverse, equal elements still keep their order. */
+void multigen_stable_sort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*),
+                          bool reverse);
+
 /**
- * qsort comparators for sorted() on list[int] and list[float].
+ * Comparators for sorting list[int] and list[float].
  */
 int multigen_qsort_cmp_int(const void* a, const void* b);
 int multigen_qsort_cmp_double(const void* a, const void* b);
-/* Orders `const char*` elements; strcmp on UTF-8 gives Python's code point order. */
-int multigen_qsort_cmp_str(const void* a, const void* b);
+/* Where list.insert(index, x) puts x: an index outside the list is clamped to its ends. */
+static inline size_t multigen_insert_at(long long index, size_t size) {
+    if (index < 0) index += (long long)size;
+    return index < 0 ? 0 : index > (long long)size ? size : (size_t)index;
+}
 
 /*
  * A zeroed class instance on the heap. Instances are shared by pointer, as Python shares objects,
- * and are not freed; see docs/dev/c-instances-and-container-fields.md.
+ * and freed with their owner if they have only one; see ownership.py.
  */
 static inline void* multigen_new_instance(size_t size) {
     void* obj = calloc(1, size);
@@ -159,7 +166,7 @@ static inline long long multigen_rshift_int(long long a, long long n) {
 /* Python /: ZeroDivisionError on a zero divisor, where C gives an infinity or NaN. */
 static inline double multigen_truediv_int(long long a, long long b) {
     if (b == 0) {
-        mgen_throw(MGEN_ZERO_DIVISION_ERROR, "division by zero");
+        mgen_raise(MGEN_ZERO_DIVISION_ERROR, "division by zero");
     }
     return (double)a / (double)b;
 }
@@ -234,25 +241,30 @@ static inline long long multigen_mod_int(long long a, long long b) {
 /**
  * Python list index: count a negative index from the end; raise IndexError when out of range.
  */
-static inline ptrdiff_t multigen_index(ptrdiff_t index, ptrdiff_t size) {
-    if (index < 0) {
-        index += size;
-    }
-    if (index < 0 || index >= size) {
-        mgen_throw(MGEN_INDEX_ERROR, "list index out of range");
-    }
+static inline ptrdiff_t multigen_index_or(ptrdiff_t index, ptrdiff_t size, const char* message) {
+    if (index < 0) index += size;
+    if (index < 0 || index >= size) mgen_raise(MGEN_INDEX_ERROR, message);
     return index;
 }
 
-/**
- * Python dict lookup: raise KeyError when a map's get returned NULL for a missing key.
- */
-static inline const void* multigen_check_key(const void* entry) {
-    if (entry == NULL) {
-        mgen_throw(MGEN_KEY_ERROR, "key not found");
-    }
-    return entry;
+static inline ptrdiff_t multigen_index(ptrdiff_t index, ptrdiff_t size) {
+    return multigen_index_or(index, size, "list index out of range");
 }
+
+static inline ptrdiff_t multigen_store_index(ptrdiff_t index, ptrdiff_t size) {
+    return multigen_index_or(index, size, "list assignment index out of range");
+}
+
+/* Raise KeyError for a key a dict or set does not hold; its text is the key's repr. */
+__attribute__((cold)) void multigen_missing_int(long long key);
+__attribute__((cold)) void multigen_missing_float(double key);
+__attribute__((cold)) void multigen_missing_str(const char* key);
+#define multigen_missing_key(key) \
+    _Generic((key), \
+        double: multigen_missing_float, \
+        char*: multigen_missing_str, \
+        const char*: multigen_missing_str, \
+        default: multigen_missing_int)(key)
 
 /**
  * Python // and % on floats, following CPython's float_divmod.

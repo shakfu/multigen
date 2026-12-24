@@ -124,6 +124,9 @@ real programs.
 Python frees an object when it becomes unreachable. Without `__del__`, which is not supported,
 the timing is not observable in output. Memory use is.
 
+Superseded (2026-12-24): an object with one owner is freed with it; a shared one lives until exit.
+See `ownership.py` and criterion 6 of `c-exit-criteria.md`. The options considered first:
+
 | Policy | Output | Memory | Cost |
 |-|-|-|-|
 | Never free (current practice for containers) | matches | grows with every allocation | none |

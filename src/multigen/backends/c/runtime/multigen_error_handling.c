@@ -130,14 +130,30 @@ const char* multigen_error_name(multigen_error_t code) {
 mgen_exception_context_t mgen_exception_stack[MGEN_MAX_TRY_DEPTH];
 int mgen_exception_depth = -1;
 
+mgen_temps_t mgen_temps;
+mgen_owner_t* mgen_owners;
+
+void mgen_temps_add(void* memory, void (*drop)(void*)) {
+    if (mgen_temps.count == mgen_temps.capacity) {
+        size_t capacity = mgen_temps.capacity ? mgen_temps.capacity * 2 : 64;
+        mgen_temp_t* items = realloc(mgen_temps.items, capacity * sizeof *items);
+        if (!items) abort();
+        mgen_temps.items = items;
+        mgen_temps.capacity = capacity;
+    }
+    mgen_temps.items[mgen_temps.count++] = (mgen_temp_t){memory, drop};
+}
+
 // The exception being handled. It outlives its frame, which a throw has popped.
 static multigen_error_t mgen_current_type = MGEN_OK;
-static char mgen_current_message[256] = "";
+static int mgen_current_exact = 0;
+static char* mgen_current_message = NULL;
 
 void mgen_exception_init(void) {
     mgen_exception_depth = -1;
     mgen_current_type = MGEN_OK;
-    mgen_current_message[0] = '\0';
+    free(mgen_current_message);
+    mgen_current_message = NULL;
     for (int i = 0; i < MGEN_MAX_TRY_DEPTH; i++) {
         mgen_exception_stack[i].active = 0;
     }
@@ -151,6 +167,8 @@ int mgen_try_push(void) {
     }
     mgen_exception_depth++;
     mgen_exception_stack[mgen_exception_depth].active = 1;
+    mgen_exception_stack[mgen_exception_depth].temps = mgen_temps.count;
+    mgen_exception_stack[mgen_exception_depth].owners = mgen_owners;
     return mgen_exception_depth;
 }
 
@@ -161,7 +179,7 @@ void mgen_try_pop(void) {
     }
 }
 
-void mgen_throw(multigen_error_t type, const char* message) {
+static void throw_message(multigen_error_t type, const char* message, int exact) {
     if (mgen_exception_depth < 0) {
         // No try block active: report and exit 1 like CPython. exit() flushes stdout; abort() lost it.
         fprintf(stderr, "Unhandled exception: %s: %s\n",
@@ -169,12 +187,36 @@ void mgen_throw(multigen_error_t type, const char* message) {
         exit(1);
     }
     mgen_current_type = type;
+    mgen_current_exact = exact;
     if (message != mgen_current_message) {
-        snprintf(mgen_current_message, sizeof(mgen_current_message), "%s", message ? message : "");
+        // Copied first: the message may be a temporary that is released below.
+        char* copy = strdup(message ? message : "");
+        if (!copy) abort();
+        free(mgen_current_message);
+        mgen_current_message = copy;
     }
     int frame = mgen_exception_depth;
+    // The functions being left are still on the stack, so their locals can be dropped.
+    while (mgen_owners != mgen_exception_stack[frame].owners) {
+        mgen_owner_t* owner = mgen_owners;
+        mgen_owners = owner->outer;
+        owner->drop(owner->object);
+    }
+    mgen_temps_release(mgen_exception_stack[frame].temps);
     mgen_try_pop();
     longjmp(mgen_exception_stack[frame].env, 1);
+}
+
+void mgen_throw(multigen_error_t type, const char* message) {
+    throw_message(type, message, 0);
+}
+
+void mgen_raise(multigen_error_t type, const char* message) {
+    throw_message(type, message, 1);
+}
+
+void mgen_raise_again(const mgen_caught_t* caught) {
+    throw_message(caught->type, caught->message, caught->exact);
 }
 
 multigen_error_t mgen_current_exception_type(void) {
@@ -182,7 +224,7 @@ multigen_error_t mgen_current_exception_type(void) {
 }
 
 const char* mgen_current_exception_message(void) {
-    return mgen_current_message;
+    return mgen_current_message ? mgen_current_message : "";
 }
 
 _Noreturn void mgen_overflow(const char* message) {
@@ -198,14 +240,28 @@ _Noreturn void mgen_unsupported(const char* message) {
 }
 
 mgen_caught_t mgen_catch_current(void) {
-    mgen_caught_t caught = {mgen_current_type, ""};
-    snprintf(caught.message, sizeof(caught.message), "%s", mgen_current_message);
+    mgen_caught_t caught = {mgen_current_type, mgen_current_exact, strdup(mgen_current_exception_message())};
+    if (!caught.message) abort();
     return caught;
+}
+
+void mgen_caught_drop(void* caught) {
+    free(((mgen_caught_t*)caught)->message);
+}
+
+char* mgen_caught_text(const mgen_caught_t* caught) {
+    if (!caught->exact) {
+        fflush(stdout);
+        fprintf(stderr, "multigen: the program reads the text of a %s, which may differ from CPython's: %s\n",
+                multigen_error_name(caught->type), caught->message);
+        exit(1);
+    }
+    return caught->message;
 }
 
 void mgen_rethrow(void) {
     if (mgen_current_type == MGEN_OK) {
         mgen_throw(MGEN_ERROR_RUNTIME, "No active exception to reraise");
     }
-    mgen_throw(mgen_current_type, mgen_current_message);
+    throw_message(mgen_current_type, mgen_current_message, mgen_current_exact);
 }

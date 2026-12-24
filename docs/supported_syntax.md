@@ -73,10 +73,10 @@ reported but not fatal, and **rejected** when it fails validation.
 | Data Classes | 2 - structured | FULLY_SUPPORTED | accepted | accepted | Dataclasses mapped to C structs |
 | Dict Items Unpacking | 2 - structured | FULLY_SUPPORTED | accepted | accepted | `for k, v in d.items()` in loops and comprehensions; no tuple value is built |
 | Enumerations | 2 - structured | PLANNED | rejected | rejected | Python enums mapped to C enums |
-| Exception Handling | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | try/except on the built-in exception names, raised as `raise ValueError(...)`. `else`, `finally`, `except ... as e` and `except (A, B)` are refused: no backend translates them correctly. The `c` profile accepts `else` and `except (A, B)`. No exception chaining (raise ... from ...); No else or finally clause; No except ... as name; No tuple of exception types; Only built-in exception names, raised with a call |
+| Exception Handling | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | try/except on the built-in exception names, raised as `raise ValueError(...)`. `else`, `finally`, `except ... as e` and `except (A, B)` are refused: no backend translates them correctly. The `c` profile accepts `else`, `except (A, B)`, and `as e` where `e` is read as text. No exception chaining (raise ... from ...); No else or finally clause; No except ... as name; No tuple of exception types; Only built-in exception names, raised with a call |
 | Generator Expressions | 2 - structured | FULLY_SUPPORTED | accepted | accepted | Generator expressions normalized to list comprehensions (eager collection) |
 | Generator Functions | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | Generator functions with yield/yield from (eager collection to list). No .send() or .throw() |
-| Lists | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | Lists as arrays with size tracking. Fixed size or bounded growth; Homogeneous element types |
+| Lists | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | Lists as arrays with size tracking. The `c` profile also accepts `del xs[i]` and `del d[k]`. Fixed size or bounded growth; Homogeneous element types |
 | Named Tuples | 2 - structured | FULLY_SUPPORTED | accepted | accepted | NamedTuple classes mapped to C structs |
 | Tuples | 2 - structured | NOT_SUPPORTED | rejected | rejected | Tuple values are not translatable; tuples in type annotations are |
 | Union Types | 2 - structured | EXPERIMENTAL | warned | rejected | Union types as tagged unions |

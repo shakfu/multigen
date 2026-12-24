@@ -3,6 +3,7 @@
  */
 
 #include "multigen_python_ops.h"
+#include "multigen_string_ops.h"
 #include <math.h>
 #include <limits.h>
 #include <float.h>
@@ -124,8 +125,7 @@ char* multigen_pyformat_str(const char* s, char fill, char align, int width, int
     size_t cap = n + (width > 0 ? (size_t)width : 0) + 1;
     char* buf = malloc(cap);
     if (!buf) {
-        MGEN_SET_ERROR(MGEN_ERROR_MEMORY, "Failed to allocate formatted string");
-        return "";
+        abort();
     }
     memcpy(buf, s, n);
     return format_pad(0, buf, n, fill, align, width, cap);
@@ -168,7 +168,7 @@ double multigen_abs_float(double value) {
 /* A whole double as a 64-bit int. Python raises ValueError on NaN and OverflowError on infinity. */
 static long long whole_double_to_int(double x) {
     if (isnan(x)) {
-        mgen_throw(MGEN_ERROR_VALUE, "cannot convert float NaN to integer");
+        mgen_raise(MGEN_ERROR_VALUE, "cannot convert float NaN to integer");
     }
     if (isinf(x)) {
         mgen_overflow("cannot convert float infinity to integer");
@@ -226,7 +226,7 @@ long long multigen_slice_adjust(long long length, bool has_start, long long star
                                 long long step, long long* first) {
     // CPython's PySlice_Unpack and PySlice_AdjustIndices.
     if (step == 0) {
-        mgen_throw(MGEN_ERROR_VALUE, "slice step cannot be zero");
+        mgen_raise(MGEN_ERROR_VALUE, "slice step cannot be zero");
     }
     if (step < -LLONG_MAX) {
         step = -LLONG_MAX;  // So that -step cannot overflow.
@@ -295,8 +295,50 @@ int multigen_qsort_cmp_double(const void* a, const void* b) {
     return (x > y) - (x < y);
 }
 
-int multigen_qsort_cmp_str(const void* a, const void* b) {
-    return strcmp(*(const char* const*)a, *(const char* const*)b);
+void multigen_missing_int(long long key) {
+    char message[24];
+    snprintf(message, sizeof(message), "%lld", key);
+    mgen_raise(MGEN_KEY_ERROR, message);
+}
+
+void multigen_missing_float(double key) {
+    char message[32];
+    mgen_raise(MGEN_KEY_ERROR, multigen_float_repr(key, message));
+}
+
+void multigen_missing_str(const char* key) {
+    multigen_sb_t sb = {0};
+    multigen_sb_str_repr(&sb, key);
+    mgen_temps_add(multigen_sb_finish(&sb), NULL);
+    mgen_raise(MGEN_KEY_ERROR, mgen_temps.items[mgen_temps.count - 1].memory);
+}
+
+void multigen_stable_sort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*),
+                          bool reverse) {
+    if (count < 2) return;
+    char* from = base;
+    char* spare = malloc(count * size);
+    if (!spare) abort();
+    char* to = spare;
+    for (size_t width = 1; width < count; width *= 2) {
+        for (size_t start = 0; start < count; start += 2 * width) {
+            size_t left = start, middle = start + width < count ? start + width : count;
+            size_t right = middle, end = middle + width < count ? middle + width : count;
+            for (size_t out = start; out < end; out++) {
+                bool take_left = right == end;
+                if (left < middle && right < end) {
+                    int order = compare(from + left * size, from + right * size);
+                    take_left = reverse ? order >= 0 : order <= 0;
+                }
+                memcpy(to + out * size, from + (take_left ? left++ : right++) * size, size);
+            }
+        }
+        char* sorted = to;
+        to = from;
+        from = sorted;
+    }
+    if (from != base) memcpy(base, from, count * size);
+    free(spare);
 }
 
 /**
