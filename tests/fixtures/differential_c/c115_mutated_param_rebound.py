@@ -1,4 +1,4 @@
-"""C115: a parameter both mutated and rebound is refused."""
+"""C115: a parameter may be mutated, then rebound."""
 
 
 def f(xs: list[int]) -> int:

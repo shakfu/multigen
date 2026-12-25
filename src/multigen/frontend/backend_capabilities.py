@@ -34,6 +34,7 @@ from .subset_validator import (
     FORM_EXCEPT_AS,
     FORM_EXCEPT_TUPLE,
     FORM_LOOP_OVER_CALL,
+    FORM_LOOP_OVER_ELEMENT,
     FORM_NEGATIVE_INDEX,
     FORM_TRY_ELSE,
 )
@@ -71,6 +72,7 @@ PERMITTED_FORMS: dict[str, frozenset[str]] = {
             FORM_EXCEPT_AS,
             FORM_DELETE_ITEM,
             FORM_LOOP_OVER_CALL,
+            FORM_LOOP_OVER_ELEMENT,
             FORM_NEGATIVE_INDEX,
         }
     ),

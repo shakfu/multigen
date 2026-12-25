@@ -42,6 +42,10 @@ LITERALS = {
     "dict[str, int]": ('{"a": 1}',),
     "dict[str, float]": ('{"a": 1.5}',),
     "set[int]": ("{1, 2}",),
+    "list[bool]": ("[True, False]",),
+    "dict[str, bool]": ('{"a": True}',),
+    "dict[str, str]": ('{"a": "x"}',),
+    "dict[str, list[int]]": ('{"a": [1, 2]}',),
 }
 DEFAULTS = {
     "int": "0",
@@ -54,6 +58,10 @@ DEFAULTS = {
     "dict[str, int]": '{"a": 0}',
     "dict[str, float]": '{"a": 0.5}',
     "set[int]": "{0}",
+    "list[bool]": "[False]",
+    "dict[str, bool]": '{"a": False}',
+    "dict[str, str]": '{"a": "z"}',
+    "dict[str, list[int]]": '{"a": [0]}',
 }
 EXPRESSIONS = {
     "int": ("n: int = 2", "n + 1"),
@@ -72,6 +80,9 @@ PAIRS = [(t, t) for t in LITERALS] + [
     ("int", "str"),
     ("list[int]", "list[float]"),
     ("dict[str, int]", "dict[str, float]"),
+    ("list[bool]", "list[int]"),
+    ("list[int]", "list[bool]"),
+    ("dict[str, int]", "dict[str, bool]"),
 ]
 
 
@@ -223,6 +234,10 @@ OPERANDS = {
     "list[str]": ('["b", "a"]', '["c"]'),
     "dict[str, int]": ('{"a": 1, "b": 2}', '{"c": 3}'),
     "set[int]": ("{1, 2}", "{2, 3}"),
+    "list[bool]": ("[True, False]", "[True]"),
+    "dict[str, str]": ('{"a": "x", "b": "y"}', '{"c": "z"}'),
+    "dict[str, bool]": ('{"a": True, "b": False}', '{"c": True}'),
+    "dict[str, list[int]]": ('{"a": [1], "b": [2, 3]}', '{"c": [4]}'),
 }
 # Extra right operands that reach a raise or a sign rule: zero divisors, a negative exponent.
 EXTRA_RIGHT = {
@@ -277,6 +292,7 @@ def op_table() -> list[tuple[str, str, tuple[str, ...], str]]:
         ("+", "{a} + {b}", ("list[int]", "list[int]"), "list"),
         ("+", "{a} + {b}", ("list[float]", "list[float]"), "list"),
         ("+", "{a} + {b}", ("list[str]", "list[str]"), "list"),
+        ("+", "{a} + {b}", ("list[bool]", "list[bool]"), "list"),
         ("*", "{a} * {b}", ("list[int]", "int"), "list"),
     ]
     for op in ("==", "!=", "<", "<=", ">", ">="):
@@ -295,6 +311,13 @@ def op_table() -> list[tuple[str, str, tuple[str, ...], str]]:
             ("int", "list[float]"),
             ("str", "list[str]"),
             ("bool", "list[int]"),
+            ("float", "list[int]"),
+            ("float", "set[int]"),
+            ("str", "list[int]"),
+            ("bool", "list[bool]"),
+            ("int", "list[bool]"),
+            ("str", "dict[str, str]"),
+            ("str", "dict[str, list[int]]"),
         ]:
             table.append((op, f"{{a}} {op} {{b}}", pair, "scalar"))
     for op in ("&", "|", "^", "<<", ">>"):
@@ -309,13 +332,16 @@ def op_table() -> list[tuple[str, str, tuple[str, ...], str]]:
     table += [("abs", "abs({a})", (t,), "scalar") for t in NUMERIC]
     for fn in ("min", "max"):
         table += [(fn, f"{fn}({{a}}, {{b}})", pair, "scalar") for pair in pairs]
-        table += [(f"{fn}_list", f"{fn}({{a}})", (t,), "scalar") for t in ("list[int]", "list[float]", "list[str]")]
-    table += [("sum", "sum({a})", (t,), "scalar") for t in ("list[int]", "list[float]", "list[str]")]
+        table += [
+            (f"{fn}_list", f"{fn}({{a}})", (t,), "scalar")
+            for t in ("list[int]", "list[float]", "list[str]", "list[bool]")
+        ]
+    table += [("sum", "sum({a})", (t,), "scalar") for t in ("list[int]", "list[float]", "list[str]", "list[bool]")]
     table += [("round", "round({a})", (t,), "scalar") for t in NUMERIC]
     table += [("round2", "round({a}, 1)", (t,), "scalar") for t in NUMERIC]
     for fn in ("int", "float", "str", "bool"):
         table += [(f"{fn}_of", f"{fn}({{a}})", (t,), "scalar") for t in SCALARS]
-    lists = {"list[int]": "int", "list[float]": "float", "list[str]": "str"}
+    lists = {"list[int]": "int", "list[float]": "float", "list[str]": "str", "list[bool]": "bool"}
     table += [("sorted", "sorted({a})", (t,), "list") for t in lists]
     table += [("sorted_reverse", "sorted({a}, reverse=True)", (t,), "list") for t in lists]
     for op in ("==", "!="):
@@ -326,9 +352,12 @@ def op_table() -> list[tuple[str, str, tuple[str, ...], str]]:
         ]
     table += [("pop", "{a}.pop()", (t,), "scalar") for t in lists]
     table += [("pop_at", "{a}.pop({b})", pair, "scalar") for pair in itertools.product(lists, SCALARS)]
-    table += [("dict_pop", "{a}.pop({b})", ("dict[str, int]", t), "scalar") for t in SCALARS]
-    table += [("dict_pop_default", '{a}.pop("b", {b})', ("dict[str, int]", t), "scalar") for t in SCALARS]
-    table += [("setdefault", '{a}.setdefault("z", {b})', ("dict[str, int]", t), "scalar") for t in SCALARS]
+    for held in ("dict[str, int]", "dict[str, str]", "dict[str, bool]", "dict[str, list[int]]"):
+        table += [("dict_pop", "{a}.pop({b})", (held, t), "scalar") for t in SCALARS]
+        table += [("dict_pop_default", '{a}.pop("b", {b})', (held, t), "scalar") for t in (*SCALARS, "list[int]")]
+        table += [("dict_get", '{a}.get("b", {b})', (held, t), "scalar") for t in (*SCALARS, "list[int]")]
+        table += [("dict_get_missing", '{a}.get("z", {b})', (held, t), "scalar") for t in (*SCALARS, "list[int]")]
+        table += [("setdefault", '{a}.setdefault("z", {b})', (held, t), "scalar") for t in SCALARS]
     table += [
         ("upper", "{a}.upper()", ("str",), "scalar"),
         ("strip", "{a}.strip()", ("str",), "scalar"),
@@ -343,6 +372,9 @@ def op_table() -> list[tuple[str, str, tuple[str, ...], str]]:
         ("index", "{a}[{b}]", ("str", "int"), "scalar"),
         ("index", "{a}[{b}]", ("list[int]", "bool"), "scalar"),
         ("index", "{a}[{b}]", ("dict[str, int]", "str"), "scalar"),
+        ("index", "{a}[{b}]", ("dict[str, str]", "str"), "scalar"),
+        ("index", '{a}["b"][{b}]', ("dict[str, list[int]]", "int"), "scalar"),
+        ("index", "{a}[{b}]", ("list[bool]", "int"), "scalar"),
         ("slice", "{a}[1:]", ("list[int]",), "list"),
         ("slice", "{a}[1:]", ("str",), "scalar"),
         ("fstring", 'f"<{a}>"', ("int",), "scalar"),

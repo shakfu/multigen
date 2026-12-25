@@ -3,6 +3,8 @@
  */
 
 #include "multigen_error_handling.h"
+
+#include <stdbool.h>
 #include <stdarg.h>
 
 // Global error context
@@ -142,6 +144,33 @@ void mgen_temps_add(void* memory, void (*drop)(void*)) {
         mgen_temps.capacity = capacity;
     }
     mgen_temps.items[mgen_temps.count++] = (mgen_temp_t){memory, drop};
+}
+
+void mgen_release_temp(void* object) {
+    mgen_release(object);
+}
+
+mgen_instance_t* mgen_list_pool = NULL;
+
+// Works through a list: freeing a long chain of instances by recursion would overflow the C stack.
+void mgen_instance_free(mgen_instance_t* instance) {
+    static mgen_instance_t* dead;
+    static bool draining;
+    instance->next = dead;
+    dead = instance;
+    if (draining) return;
+    draining = true;
+    while ((instance = dead)) {
+        dead = instance->next;
+        instance->destroy(instance);
+        if (MGEN_POOL_LISTS && !instance->destroy) {  // A list: see MGEN_LIST.
+            instance->next = mgen_list_pool;
+            mgen_list_pool = instance;
+        } else {
+            free(instance);
+        }
+    }
+    draining = false;
 }
 
 // The exception being handled. It outlives its frame, which a throw has popped.

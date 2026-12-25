@@ -56,16 +56,12 @@ These decisions apply to every backend. Settle them before C work fixes their be
 6. **The sanitizers run clean, and memory does not grow with loop iterations.** ASan and UBSan over the
    C differential corpus report nothing; `make test-c-sanitize` runs them, with leak detection off
    (Apple clang on arm64 has no LeakSanitizer). A string, container or instance that dies within a loop
-   iteration is freed in it, so peak memory does not grow with the iteration count. Done for values with
-   one owner (2026-12-24): string temporaries, str locals and fields, and lists, dicts, sets and instances
-   that one local or field holds (`c198`, `c201`-`c204`, `tests/test_c_memory.py`). `ownership.py` decides
-   who owns what; `multigen_scope.h` frees it. An object lives until exit when a second holder may outlive
-   the first:
-   - a list, dict or set that a function returns after receiving it as an argument;
-   - an instance stored in another object's list, or as a dict value;
-   - an element that `del`, or `pop()` of a list of lists or instances, removes;
-   - an object a `for` target or a second local keeps after its owner changes.
-   A loop that creates such objects still grows. Freeing them needs reference counting or a tracing collector.
+   iteration is freed in it, so peak memory does not grow with the iteration count. Done (2026-12-25) for
+   strings, and for class instances, lists, dicts and sets, which count their references (`c198`, `c201`-`c204`,
+   `c226`-`c232`, `c240`-`c242`, `c247`-`c250`, `tests/test_c_memory.py`). These live until exit:
+   - instances that refer to each other in a cycle;
+   - a container in a NamedTuple field.
+   A loop that creates such objects still grows. `c-allocation.md` has the rules.
 
 ## Evidence (2026-12-18)
 
@@ -112,7 +108,9 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - ~~Dict iteration: H7 (`str` keys), H12 (insertion order), `for k in d`.~~ Fixed (`c24_dict_insertion_order`).
   Also fixed: `d[k] = v` kept the old value of an int key; adding a key during iteration now raises
   `RuntimeError` (`c25_dict_changed_during_iteration`).
-- ~~Containers of `bool` print `1`/`0`.~~ Refused (`c53_bool_in_container`); support is in `TODO.md`.
+- ~~Containers of `bool` print `1`/`0`.~~ Fixed (`c216`): lists, dicts and sets hold `bool`. A bool stored in a container of `int` is refused (`c53`).
+- ~~Dicts of `str` and of lists.~~ Fixed (`c217`-`c219`): a dict owns its `str` values, and `d[k]` of a dict of lists is the stored list.
+- ~~A callee that grows a row, or a later change to a row a `for` target still names, printed the old row.~~ Refused (`c220`, `c221`).
 - List methods, `sort(reverse=...)`, `==` on lists of `int`, `float` or `str`, dict `pop`, `setdefault`, `update`, `clear`,
   and `del c[k]` are translated (`c205`, `c206`). Still refused: `sort(key=...)`, `list.copy`, `dict.popitem`, `del xs[i:j]`,
   and comprehensions over a dict.
@@ -161,25 +159,26 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | ~~Gap~~ Fixed | `m03` `dict[str, float]` | `c59` |
 | ~~Gap~~ Fixed | `h01` container first bound inside a block | `c100` |
 | ~~Gap~~ Fixed | `h11` method grows a list parameter | `c101`, `c102` |
-| Final | `c103` mutated parameter also bound by a loop or comprehension | Use another name |
-| Gap | `c53` bool in a container | `TODO.md` |
+| ~~Final~~ Fixed | `c103` mutated parameter also bound by a comprehension | Lists are held by pointer |
+| Final | `c53` bool in a container of `int` | Contract: `semantic-contracts.md`; declare the container as holding `bool` |
 | Final | `c73` module-level statement other than a constant | It ran at import; move it into a function |
 | Gap | `c74` set operators | `TODO.md` |
 | Final | `c75` `and`/`or` over operands of different types | The result's type depends on its value |
 | ~~Gap~~ Fixed | `c93` method call on a list element | `c104` |
-| Final | `c107`-`c111` a change through one of two names for a list, dict or set | C copies the header; see `aliasing.py` |
+| ~~Final~~ Fixed | `c107`-`c111` a change through one of two names for a list | Lists are held by pointer and counted; see `c-allocation.md` |
+| ~~Final~~ Fixed | `c244`, `c245` a change through one of two names for a set or int-keyed dict | As `c107`-`c111` |
 | ~~Final~~ Fixed | `c109`, `c112`, `c113` a change through one of two names for an instance | Instances are shared by pointer (`c167`) |
 | ~~Gap~~ Fixed | `c114` list or dict of class instances | `c189`, `c190` |
-| Final | `c191`-`c193` a container field copied, then resized through another name for its instance | As `c107`-`c111`; fields of one class are treated as one object |
+| ~~Final~~ Fixed | `c191`-`c193` a list field resized through another name for its instance | As `c107`-`c111` |
 | Gap | `c194` container of NamedTuples, `c196` set of instances | `TODO.md` |
 | Final | `c195` print() of a list of instances | Python prints addresses |
-| Final | `c172`, `c176` a container field changed through one of two names | As `c107`-`c111`; see `aliasing.py` |
-| Final | `c173` container field of a NamedTuple | C copies NamedTuples; use a class or dataclass |
-| Final | `c174`, `c175` one container passed as two arguments to a callee that changes it | One argument is a copy |
+| ~~Final~~ Fixed | `c172`, `c176` a list field changed through one of two names | As `c107`-`c111` |
+| ~~Final~~ Fixed | `c173` container field of a NamedTuple | The copies point to one container |
+| ~~Final~~ Fixed | `c174`, `c175` one list passed as two arguments to a callee that changes it | As `c107`-`c111` |
 | Final | `c178`, `c179` `t[k] op= v` whose key calls a function, or whose right side calls one when the target goes through a field or row | C evaluates the target twice; bind it to a variable |
-| Final | `c181` loop over a returned field that the body resizes | As `c107`-`c111` |
+| ~~Final~~ Fixed | `c181` loop over a returned list field that the body resizes | As `c107`-`c111` |
 | Final | `c187`, `c188` generator expression outside `sum`, `min`, `max`, `sorted` | C builds a list; use a list comprehension |
-| Final | `c115` parameter both mutated and rebound | Neither a copy nor an alias matches |
+| ~~Final~~ Fixed | `c115` list parameter both mutated and rebound | As `c107`-`c111` |
 | Final | `c116`-`c132`, `c136`-`c143` a value of another type than the declared one | Contract: `semantic-contracts.md` |
 | Gap | `c156` dict comprehension with float keys | `TODO.md` |
 | Gap | `c157` index of a call's result | `TODO.md` |
@@ -188,6 +187,10 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | Final | `c209` a caught exception used other than as text | C keeps its type and text only |
 | ~~Gap~~ Fixed | `c149` `==` of two lists of `int`, `float` or `str` | `c205` |
 | Gap | `c210` `==` of other containers | |
-| Final | `c211` a row, or a field a method rebinds, read before an operand that may replace it | Bind it to a variable |
+| ~~Final~~ Fixed | `c220`-`c222` a change to a list in a list or dict through one of two names | As `c107`-`c111` |
+| Gap | `c223` dict of dicts or of sets | `TODO.md` |
+| Final | `c225` search of a list for a value of another type | Contract: `semantic-contracts.md` |
+| ~~Final~~ Fixed | `c211`, `c233`-`c236` a list read before an operand that may replace it | The statement holds it |
+| Final | `c237`, `c238` `s.xs += f(s)`, or a dict or set field, where `f` may replace the field | Bind the right side to a variable |
 | Final | `c94`, `c95` `TypeVar` | Refused for every backend; use concrete types |
 | Final | `c96`-`c99` forms the row notes exclude | Two `for` clauses, `with` without `as` or with two managers, `!r` |

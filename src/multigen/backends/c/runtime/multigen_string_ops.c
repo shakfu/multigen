@@ -430,36 +430,26 @@ char* multigen_str_replace(const char* s, const char* old, const char* new_str) 
     return multigen_str_replace_count(s, old, new_str, -1);
 }
 
-multigen_string_array_t* multigen_str_split(const char* s, const char* sep) {
-    if (sep && !*sep) mgen_raise(MGEN_ERROR_VALUE, "empty separator");
-    multigen_string_array_t* result = multigen_string_array_new();
-    if (!result) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate list");
-    unsigned c;
+const char* multigen_str_split_next(const char** rest, const char* sep, size_t* size) {
+    const char* field = *rest;
+    if (!field) return NULL;
     if (sep) {
         // Exact separator: every occurrence splits, so empty fields are kept.
-        size_t sep_n = strlen(sep);
-        const char* field = s;
-        for (const char* hit; (hit = strstr(field, sep)) != NULL; field = hit + sep_n) {
-            multigen_string_array_add(result, dup_range(field, (size_t)(hit - field)));
-        }
-        multigen_string_array_add(result, multigen_strdup(field));
-        return result;
+        if (!*sep) mgen_raise(MGEN_ERROR_VALUE, "empty separator");
+        const char* hit = strstr(field, sep);
+        *size = hit ? (size_t)(hit - field) : strlen(field);
+        *rest = hit ? hit + strlen(sep) : NULL;
+        return field;
     }
     // No separator: runs of whitespace split, and no field is empty.
-    const char* p = s;
-    const char* word = NULL;
-    while (*p) {
-        size_t n = utf8_decode(p, &c);
-        if (py_isspace(c)) {
-            if (word) multigen_string_array_add(result, dup_range(word, (size_t)(p - word)));
-            word = NULL;
-        } else if (!word) {
-            word = p;
-        }
-        p += n;
-    }
-    if (word) multigen_string_array_add(result, dup_range(word, (size_t)(p - word)));
-    return result;
+    unsigned c;
+    size_t width;
+    while (*field && (width = utf8_decode(field, &c), py_isspace(c))) field += width;
+    const char* end = field;
+    while (*end && (width = utf8_decode(end, &c), !py_isspace(c))) end += width;
+    *size = (size_t)(end - field);
+    *rest = end;
+    return end == field ? NULL : field;
 }
 
 size_t multigen_str_char_width(const char* p) {

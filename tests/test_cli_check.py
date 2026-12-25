@@ -100,7 +100,7 @@ class TestCheckCConverterRefusals:
         result = _run("--profile", "c", "--format", "json", str(source))
         assert result.returncode == 1
         (diagnostic,) = [d for d in json.loads(result.stdout)["files"][0]["diagnostics"] if d["severity"] == "error"]
-        assert "containers of bool are not supported" in diagnostic["message"]
+        assert "is a bool where an int is declared" in diagnostic["message"]
         assert diagnostic["span"]["line"] == 3
 
     def test_portable_profile_does_not_run_the_c_converter(self, tmp_path):

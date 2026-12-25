@@ -79,9 +79,9 @@ class Empty:
 """
         c_code = self.converter.convert_code(python_code)
 
-        # Check struct definition with dummy member
+        # The header keeps the struct from being empty, which ISO C forbids
         assert "typedef struct Empty {" in c_code
-        assert "char _dummy;" in c_code
+        assert "mgen_instance_t mgen_header;" in c_code
 
         # Check constructor
         assert "Empty* Empty_new(void)" in c_code
@@ -285,7 +285,7 @@ class NoInit:
 
         # Should still generate struct and method
         assert "typedef struct NoInit {" in c_code
-        assert "char _dummy;" in c_code  # Empty struct placeholder
+        assert "mgen_instance_t mgen_header;" in c_code  # ISO C forbids an empty struct
         assert "long long NoInit_method(NoInit* self)" in c_code
 
     def test_complex_inheritance_unsupported(self):

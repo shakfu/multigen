@@ -1,4 +1,4 @@
-"""C173: a NamedTuple is copied, so a container field would get one header per copy."""
+"""C173: copies of a NamedTuple share its container field."""
 
 from typing import NamedTuple
 

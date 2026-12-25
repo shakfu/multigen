@@ -107,10 +107,10 @@ char* multigen_str_rstrip_chars(const char* s, const char* chars);
 char* multigen_str_replace(const char* str, const char* old_str, const char* new_str);
 
 /**
- * Python str.split() equivalent
- * Returns an array of strings split by delimiter (whitespace if NULL)
+ * The next field of Python's str.split(), or NULL after the last; a NULL sep splits at whitespace.
+ * `*rest` starts as the text, and `*size` receives the field's length in bytes.
  */
-multigen_string_array_t* multigen_str_split(const char* str, const char* delimiter);
+const char* multigen_str_split_next(const char** rest, const char* sep, size_t* size);
 
 /**
  * Safe string duplication with error handling

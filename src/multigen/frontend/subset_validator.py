@@ -220,6 +220,7 @@ FORM_TRY_ELSE = "try_else"
 FORM_EXCEPT_TUPLE = "except_tuple"
 FORM_EXCEPT_AS = "except_as"
 FORM_DELETE_ITEM = "delete_item"
+FORM_LOOP_OVER_ELEMENT = "loop_over_element"
 FORM_LOOP_OVER_CALL = "loop_over_call"
 FORM_NEGATIVE_INDEX = "negative_index"
 
@@ -657,7 +658,7 @@ class StaticPythonSubsetValidator:
             status=FeatureStatus.FULLY_SUPPORTED,
             description=(
                 "Basic control flow: if/else, while, for over range(), a container or a method call, assert. "
-                "The `c` profile also accepts a for over a function call"
+                "The `c` profile also accepts a for over a function call, an element or a slice"
             ),
             ast_nodes=[ast.If, ast.While, ast.For, ast.Assert],
             validator=self._validate_control_flow,
@@ -1021,7 +1022,7 @@ class StaticPythonSubsetValidator:
             elif isinstance(node.iter, ast.Attribute):
                 # Attribute access (shouldn't normally be iterable, but allowed)
                 return True
-            return False
+            return isinstance(node.iter, ast.Subscript) and FORM_LOOP_OVER_ELEMENT in self.permitted_forms
         elif isinstance(node, ast.Assert):
             # Assert statements are allowed - they map to C assert()
             # The test expression should be a valid boolean expression
@@ -1159,20 +1160,16 @@ class StaticPythonSubsetValidator:
 
     def _validate_list(self, node: ast.List) -> bool:
         """Validate list constraints."""
-        # All elements should be the same type
-        if not node.elts:
-            return True  # Empty list is OK
 
-        def kind(elt: ast.expr) -> object:
-            # Literals compare by value type: -7 is a UnaryOp node but an int.
+        def kind(elt: ast.expr) -> Optional[type]:
+            # Only a literal's type is known here; the converters type the rest. -7 is a UnaryOp node but an int.
             if isinstance(elt, ast.UnaryOp) and isinstance(elt.op, (ast.USub, ast.UAdd)):
                 elt = elt.operand
             if isinstance(elt, ast.Constant):
                 return type(elt.value)
-            return type(elt)
+            return type(elt) if isinstance(elt, (ast.List, ast.Dict, ast.Set, ast.Tuple)) else None
 
-        first = kind(node.elts[0])
-        return all(kind(elt) is first for elt in node.elts)
+        return len({kind(elt) for elt in node.elts} - {None}) <= 1
 
     def _validate_union_type(self, node: ast.Subscript) -> bool:
         """Validate union type constraints. The matcher has established the form."""

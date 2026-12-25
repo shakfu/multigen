@@ -1,6 +1,6 @@
-"""C53: a bool stored in a container is refused.
+"""C53: a bool stored in a list[int] is refused.
 
-Containers held it as an int: C printed 1 0 1 where CPython prints True False True.
+C held it as an int and printed 1 where CPython prints True. A list[bool] holds it: see C216.
 """
 
 

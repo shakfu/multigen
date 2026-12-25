@@ -235,27 +235,6 @@ class CFStringConverter:
         return f"multigen_int_to_string({expr_code})"
 
 
-def get_string_method_result_type(method_name: str) -> str:
-    """Get the C type for the result of a string method.
-
-    Args:
-        method_name: The string method name
-
-    Returns:
-        The C type name for the method's return value
-    """
-    if method_name == "split":
-        return "multigen_string_array_t*"
-    elif method_name in ("find", "count"):
-        return "int"
-    elif method_name in ("startswith", "endswith"):
-        return "bool"
-    elif method_name in CStringMethodConverter.STRING_RETURNING_METHODS:
-        return "char*"
-    else:
-        return "char*"  # Default
-
-
 def is_string_method(method_name: str) -> bool:
     """Check if a method name is a known string method.
 

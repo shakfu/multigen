@@ -4,7 +4,8 @@ Status: option B chosen, 2026-12-21. Stage 1 (instances by reference) is done: `
 and `c113` are accepted, `c167` and `c168` check the shared forms. Stage 2 (container fields) is
 done: `c169`-`c171` check field operations, and `c172`-`c176` the refused aliasing forms; see
 "Stage 2 notes". Stage 3 (lists and dicts of instances) is done: `c114`, `c189` and `c190` are
-accepted, `c191`-`c196` refused; see "Stage 3 notes".
+accepted, `c191`-`c196` refused; see "Stage 3 notes". Option C is built (2026-12-25): the alias refusals that the notes
+below describe are gone, and `aliasing.py` is deleted. See `c-allocation.md`, rule C stages 2 and 3.
 
 ## Problem
 
@@ -124,8 +125,7 @@ real programs.
 Python frees an object when it becomes unreachable. Without `__del__`, which is not supported,
 the timing is not observable in output. Memory use is.
 
-Superseded (2026-12-24): an object with one owner is freed with it; a shared one lives until exit.
-See `ownership.py` and criterion 6 of `c-exit-criteria.md`. The options considered first:
+Superseded (2026-12-25): instances count their references. See `c-allocation.md`. The options considered first:
 
 | Policy | Output | Memory | Cost |
 |-|-|-|-|

@@ -516,27 +516,20 @@ class EnhancedTypeInferenceEngine:
                     return "vec_float"
                 elif element_c_type == "char*":
                     return "vec_cstr"
+                elif element_c_type == "bool":
+                    return "vec_bool"
                 else:
                     return "vec_int"  # Fallback
             return "vec_int"  # Fallback if parsing fails
         elif python_type.startswith(("dict[", "Dict[")):
-            # Parse dict[key_type, value_type] to get specific map type
-            import re
-
-            match = re.match(r"[Dd]ict\[([^,]+),\s*([^\]]+)\]", python_type)
-            if match:
-                key_type = match.group(1).strip()
-                val_type = match.group(2).strip()
-                # Map Python types to C type suffixes; float must not collapse to int
-                suffixes = {"str": "str", "float": "double"}
-                key_suffix = suffixes.get(key_type, "int")
-                val_suffix = suffixes.get(val_type, "int")
-                return f"map_{key_suffix}_{val_suffix}"
-            return "map_str_int"  # Default fallback
+            # An unsupported key or value stays in the label, which the converter refuses by name.
+            key_type, _, val_type = python_type[5:-1].partition(",")
+            key_c, val_c = (self._map_python_to_c_type(t.strip()) for t in (key_type, val_type))
+            return f"map_{'str' if key_c == 'char*' else key_c}_{'str' if val_c == 'char*' else val_c}"
         elif python_type.startswith(("set[", "Set[")):
             # set[float] as set_int truncated every element; set[str] as set_int did not compile.
             element = python_type[4:-1].strip()
-            return {"float": "set_double", "str": "set_str"}.get(element, "set_int")
+            return {"float": "set_double", "str": "set_str", "bool": "set_bool"}.get(element, "set_int")
         elif python_type in ["list"]:
             return "vec_int"  # Use actual STC type, not placeholder
         elif python_type in ["dict"]:

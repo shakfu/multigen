@@ -1,4 +1,4 @@
-"""C107: growing a list through a second name is refused: C copies the list header."""
+"""C107: both names of a list see it grow."""
 
 
 def main() -> int:

@@ -22,10 +22,6 @@ def convert(code: str) -> str:
             "Field 'd' of 'A' holds a container; annotate its type, as in self.d: list",
         ),
         (
-            "from typing import NamedTuple\nclass P(NamedTuple):\n    xs: list[int]\n",
-            "Field 'xs' of the NamedTuple 'P' is a list.int.; C copies NamedTuples",
-        ),
-        (
             "class A:\n    def __init__(self) -> None:\n        self.n = 1\n\nclass B(A):\n    pass\n",
             "'B' inherits from 'A'; inheritance is not supported",
         ),

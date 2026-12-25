@@ -12,7 +12,7 @@
 
 - [ ] **LLVM negative list indices raise IndexError.** The runtime takes `size_t` indices, so `xs[i]` with `i = -1` is out of range instead of the last element. C, C++, Rust and Go count from the end.
 
-- [ ] **`try/else`, `finally`, `except ... as e`, and other exception names are refused.** No backend translated them correctly: `else` ran under the handlers, `finally` was skipped on an unmatched exception or a return. C now translates `else` and `except (A, B)`, and only the `c` profile permits them (`permitted_forms`). `finally` and `as e` remain refused everywhere.
+- [ ] **`try/else`, `finally`, `except ... as e`, and other exception names are refused.** No backend translated them correctly: `else` ran under the handlers, `finally` was skipped on an unmatched exception or a return. C now translates `else`, `except (A, B)` and `as e`, and only the `c` profile permits them (`permitted_forms`). `finally` remains refused everywhere.
 
 - [ ] **Integer overflow contract: only C conforms.** The contract (`docs/dev/semantic-contracts.md`): `int` is 64-bit, and a result beyond it stops the program with exit status 1, uncatchable. C++ raises only in `**` and wraps elsewhere (undefined behaviour); Rust panics or wraps by build profile; Go, Haskell, OCaml and LLVM wrap.
 
@@ -22,7 +22,9 @@
 
 - [ ] **`break` and `continue` pass validation, but only C translates them.** C++, Rust, Go and OCaml refuse them during generation. A for target read after its loop has the same gap: C keeps its last value (`c45`), the other backends are unaudited.
 
-- [ ] **`**=` is not translated.** Only the binary `**` has integer helpers.
+- [ ] **Go does not build a list literal with an expression in it.** `[n + 1, n + 2]` and `[n, n + 1]` emit `[]interface{n + 1, ...}`. A list of names or literals builds.
+
+- [ ] **`**=` is translated only by C, LLVM and Haskell.** C++ builds and prints a wrong value (`3 **= 2` gives `2`); Rust, Go and OCaml fail to build. TypeScript is unaudited.
 
 - [ ] **LLVM uses the return value of `main` as the exit status**, so `main() -> int` returning non-zero fails where CPython exits 0.
 
@@ -44,10 +46,11 @@
 
 - [ ] **Dict iteration order is unaudited in Haskell and OCaml.** Haskell's `Data.Map` iterates in key order, not insertion order. LLVM, C++, Rust and Go record insertion order.
 
-- [ ] **C never frees class instances.** They are heap objects shared by pointer (`c167`); freeing needs the ownership scheme that criterion 6 needs for strings and containers.
+- [ ] **C never frees a cycle of instances, or a container in a NamedTuple field.** A loop that creates them grows. `docs/dev/c-allocation.md` proposes regions for cycles (rule R).
+
 - [ ] **`multigen check` omits a constraint diagnostic's remediation.** A two-`for` comprehension reports only "Validation failed for Comprehensions"; the constraint that names the cause ("One `for` clause per comprehension") is in `remediation` and never printed (`c96`).
 
-- [ ] **`.items()` unpacking is narrower on some backends.** C and LLVM accept only `dict[int, int]` in comprehensions (and no string-keyed maps anywhere); Go and C reject a loop name already bound outside the loop; Rust rejects mutating the dict inside its own loop. Each refuses rather than miscompiles.
+- [ ] **`.items()` unpacking is narrower on some backends.** LLVM accepts only `dict[int, int]` in comprehensions (and no string-keyed maps anywhere); Go rejects a loop name already bound outside the loop; Rust rejects mutating the dict inside its own loop. Each refuses rather than miscompiles.
 
 - [ ] **The validator still admits shapes some converters cannot build**: C++ comprehensions inside class methods emit `[](x)` lambdas; Rust's non-`.items()` tuple-target comprehension path emits unbound names (unreachable through the validator).
 
@@ -57,37 +60,29 @@
 
 - [ ] **TypeScript represents Python `int` as `number`**, losing precision above `2**53`, and its builder passes `--no-check`, so generated type errors are never caught.
 
-- [ ] **C builds fail for `Callable` parameters.** `def use(f: Callable[[int], str], n: int)` emits an invalid declaration instead of a refusal (criterion 1).
-
-- [ ] **C runs plain call arguments in unspecified order.** `f(g(c), h(c))` with side effects on `c` may run `h` first under gcc. f-string fields, concatenation and comparison operands are already bound in order (`c198`).
-
 ## C: refused forms (feature requests)
 
 Each form below is refused with a diagnostic, so none gives a wrong answer. They do not block exit criterion 5 (`docs/dev/c-exit-criteria.md`).
 
-- [ ] **C `str.split()` results cannot be iterated by comprehensions or a `for` over the call.** `split` returns `multigen_string_array_t*`, while `list[str]` is `vec_cstr`; comprehensions over the former are refused.
+- [ ] **C refuses comprehensions over a call's result**, such as `str.split()`. Binding the result to a `list[str]` first works, and so does a `for` over the call.
 
-- [ ] **C refuses containers of `bool`.** Containers store a bool as an int, so a read printed `1`. Support needs `vec_bool`, `set_bool` and `map_*_bool` types, or a bool flag per element. Many converter paths name `vec_int` and `str_int_map` directly.
+- [ ] **C dicts hold `int`, `float`, `bool`, `str`, class instances, or lists of the first four.** A dict of dicts or of sets is refused (`c223`), as are `bool` keys.
 
-- [ ] **C dict methods other than `keys`/`values`/`items` and `get(k, default)` are refused.** `get(k)` without a default (`c165`), `pop`, `setdefault`, `update` and `del d[k]` have no translation; comprehensions over a dict (`[k for k in d]`) are refused too.
+- [ ] **C refuses `get(k)` without a default (`c165`), `popitem`, and comprehensions over a dict** (`[k for k in d]`). Comprehensions over `d.items()` work.
 
 - [ ] **C refuses `--prefer container_mode=generated`.** Its templates fell behind the converter: list, dict and set programs failed to build. Support needs the templates brought level with the runtime containers, and tests that build in this mode.
 
-- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `list.insert`, `pop(i)`, `remove`, `index`, `count`, `sort`, `reverse`, `clear`, `extend`; `pop`, `del`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); `any()` and `all()` of a generator expression; `min`/`max` of a `list[str]`; a `for` loop over a generator function's call; comprehensions over nested lists, whose loop variable would copy a row's header; reading `dict[int, str]`; `in`, `index`, `count` and `remove` on a list of instances, which need `==`; sets of instances and containers of NamedTuples (`c194`, `c196`).
+- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `sort(key=...)`, `del xs[i:j]`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); `any()` and `all()`; `min`/`max` of a `list[str]`; a `for` loop over a generator function's call; `in`, `index`, `count` and `remove` on a list of instances, which need `==`; `Callable` parameters; sets of instances and containers of NamedTuples (`c194`, `c196`).
 
-- [ ] **C refuses changes to a list, dict or set through a second name** (`c107`-`c111`). Holding containers by pointer, as class instances now are, would translate them; it changes every container path. Option C in `docs/dev/c-instances-and-container-fields.md`.
+- [ ] **C refuses `str * int`, `==` of nested lists, dicts and sets, `<` of lists, indexing a literal or a call's result, and dict comprehensions with float keys** (`c147`, `c150`, `c156`, `c157`, `c210`). Each failed to build before it was refused.
 
-- [ ] **C refuses `str * int`, comparisons of two lists, indexing a literal or a call's result, and dict comprehensions with float keys** (`c147`, `c149`, `c150`, `c156`, `c157`). Each failed to build before it was refused.
-
-- [ ] **C reads a bare `list`, `dict` or `set` annotation as holding `int`** unless a literal value gives the type (`c158`). A non-int element is refused with a hint to name the element type (`c159`). Inferring the element type from appends, arguments and returns would accept more programs.
+- [ ] **C reads a bare `list`, `dict` or `set` annotation as holding `int`** unless a literal value, or for a dict a store, gives the type (`c158`, `c214`). A non-int element is refused with a hint to name the element type (`c159`). Inferring the element type from appends, arguments and returns would accept more programs.
 
 - [ ] **C refuses set operators, `list * int`, `list.copy()` and `list()`.** They were emitted as C arithmetic on structs or as unknown calls, so they never built. Set operators and `list * int` are now refused (`c74`).
 
 - [ ] **C module constants are scalars only.** `int`, `float`, `bool` and `str` constants are folded and declared; a module-level list, dict or call result is refused. Containers need an initializer that runs before `main`.
 
 ## Low
-
-- [ ] **C strings bound to names still leak.** Temporaries that one expression allocates and reads are freed (`c198`). Not yet freed: str locals, `s += t`, list literals and comprehensions of `str` (`cstr_from` copies never dropped), f-string fields with a spec (`multigen_pyformat_str`), slices of a temporary, `read()`/`readline()` results, and str arguments to user functions. Next steps for criterion 6: str locals that do not escape, then local containers, then instances.
 
 - [ ] **Direct compilation discards compiler stderr.** The pipeline reports only `Direct compilation failed`; diagnosing it means rerunning the toolchain by hand.
 

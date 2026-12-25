@@ -220,7 +220,7 @@ class ContainerCodeGenerator:
         """
         # The runtime's string-keyed map template, instantiated for int values.
         template = self._strip_includes_and_headers(self._load_template("multigen_str_map.h"))
-        clean_code = "#define MGEN_STR_MAP_T multigen_str_int_map\n#define MGEN_STR_MAP_V long long\n" + template
+        clean_code = "#define MGEN_STR_MAP_T map_str_int\n#define MGEN_STR_MAP_V long long\n" + template
 
         # Return generated container with header comment
         sections = [

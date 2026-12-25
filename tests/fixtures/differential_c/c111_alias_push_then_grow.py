@@ -1,4 +1,4 @@
-"""C111: growing a list after appending it to another is refused."""
+"""C111: growing a list after appending it to another grows that row."""
 
 
 def main() -> int:

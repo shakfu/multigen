@@ -92,8 +92,13 @@ class MemorySafetyChecker:
                 # Index at array length (off-by-one)
                 if isinstance(node.slice, ast.Call):
                     if isinstance(node.slice.func, ast.Name) and node.slice.func.id == "len":
-                        if len(node.slice.args) == 1:
-                            # arr[len(arr)] is always out of bounds
+                        # Reading arr[len(arr)] is out of bounds; arr[len(other)] need not be, and a dict may
+                        # store at d[len(d)]. The runtime checks those.
+                        if (
+                            len(node.slice.args) == 1
+                            and isinstance(node.ctx, ast.Load)
+                            and ast.dump(node.slice.args[0]) == ast.dump(node.value)
+                        ):
                             self.warnings.append(
                                 MemorySafetyWarning(
                                     violation_type=MemorySafetyViolation.BUFFER_OVERFLOW,

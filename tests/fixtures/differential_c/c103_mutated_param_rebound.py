@@ -1,4 +1,4 @@
-"""C103: a mutated parameter rebound by a comprehension is refused."""
+"""C103: a comprehension's target may have the name of a mutated parameter."""
 
 
 def f(xs: list[int]) -> int:

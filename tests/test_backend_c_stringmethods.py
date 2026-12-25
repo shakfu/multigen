@@ -91,7 +91,7 @@ def test_replace() -> str:
     def test_string_split_method(self):
         """Test str.split() method."""
         python_code = """
-def test_split() -> str:
+def test_split() -> list[str]:
     text: str = "hello world"
     return text.split()
 """
@@ -103,7 +103,7 @@ def test_split() -> str:
     def test_string_split_with_delimiter(self):
         """Test str.split(delimiter) method."""
         python_code = """
-def test_split_delimiter() -> str:
+def test_split_delimiter() -> list[str]:
     text: str = "a,b,c"
     return text.split(",")
 """

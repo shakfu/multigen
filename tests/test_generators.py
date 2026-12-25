@@ -161,7 +161,7 @@ class TestCGenerators:
         assert "vec_int" in c
         assert "__mgen_result" in c
         assert "vec_int_push" in c
-        assert "return __mgen_result" in c
+        assert "return mgen_box_retain(__mgen_result)" in c
 
     def test_generator_with_for_loop(self) -> None:
         """Test for-loop based generator."""
@@ -178,7 +178,7 @@ class TestCGenerators:
     def test_generator_return_type(self) -> None:
         """Test that return type is vec_int."""
         c = self.converter.convert_code(SIMPLE_WHILE_GENERATOR)
-        assert "vec_int count_up" in c
+        assert "vec_int* count_up" in c
 
     def test_generator_multiple_yields(self) -> None:
         """Test multiple yield points."""

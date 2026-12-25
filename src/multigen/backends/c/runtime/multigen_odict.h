@@ -1,5 +1,5 @@
 /*
- * Insertion-ordered map template, for dicts with scalar keys and values.
+ * Insertion-ordered map template, for dicts with scalar keys.
  *
  * Python dicts iterate in insertion order; an STC hmap iterates in hash order.
  * Entries live in an array in insertion order; an STC hmap, declared by the
@@ -11,6 +11,8 @@
  *   #define MGEN_ODICT_K int
  *   #define MGEN_ODICT_V int
  *   #include "multigen_odict.h"
+ *
+ * A map that owns its values also defines MGEN_ODICT_COPY(v) and MGEN_ODICT_DROP(v).
  *
  * No include guard: each inclusion declares one map type.
  */
@@ -24,6 +26,11 @@
 #ifndef MGEN_ODICT_JOIN
 #define MGEN_ODICT_JOIN_(a, b) a##b
 #define MGEN_ODICT_JOIN(a, b) MGEN_ODICT_JOIN_(a, b)
+#endif
+
+#ifndef MGEN_ODICT_COPY
+#define MGEN_ODICT_COPY(v) (v)
+#define MGEN_ODICT_DROP(v) ((void)0)
 #endif
 
 #define MGEN_ODICT_M(name) MGEN_ODICT_JOIN(MGEN_ODICT_T, name)
@@ -71,7 +78,9 @@ static inline MGEN_ODICT_M(_value)* MGEN_ODICT_M(_insert_or_assign)(MGEN_ODICT_T
     if (!slot.ref) {
         abort();
     }
+    value = MGEN_ODICT_COPY(value);  // Before the drop: it may be the old value.
     if (!slot.inserted) {
+        MGEN_ODICT_DROP(self->data[slot.ref->second].second);
         self->data[slot.ref->second].second = value;
         return &self->data[slot.ref->second];
     }
@@ -111,6 +120,7 @@ static inline bool MGEN_ODICT_M(_erase)(MGEN_ODICT_T* self, MGEN_ODICT_K key) {
     const MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _value)* slot = MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _get)(&self->index, key);
     if (!slot) return false;
     intptr_t at = slot->second;
+    MGEN_ODICT_DROP(self->data[at].second);
     MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _erase)(&self->index, key);
     self->size--;
     self->removals++;
@@ -122,12 +132,14 @@ static inline bool MGEN_ODICT_M(_erase)(MGEN_ODICT_T* self, MGEN_ODICT_K key) {
 }
 
 static inline void MGEN_ODICT_M(_clear)(MGEN_ODICT_T* self) {
+    for (intptr_t at = 0; at < self->size; at++) MGEN_ODICT_DROP(self->data[at].second);
     MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _clear)(&self->index);
     self->size = 0;
     self->removals++;
 }
 
 static inline void MGEN_ODICT_M(_drop)(MGEN_ODICT_T* self) {
+    for (intptr_t at = 0; at < self->size; at++) MGEN_ODICT_DROP(self->data[at].second);
     MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _drop)(&self->index);
     free(self->data);
     memset(self, 0, sizeof *self);
@@ -138,3 +150,5 @@ static inline void MGEN_ODICT_M(_drop)(MGEN_ODICT_T* self) {
 #undef MGEN_ODICT_T
 #undef MGEN_ODICT_K
 #undef MGEN_ODICT_V
+#undef MGEN_ODICT_COPY
+#undef MGEN_ODICT_DROP

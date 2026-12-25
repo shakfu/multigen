@@ -40,11 +40,19 @@ class TestStaticValidator:
 
     @pytest.mark.parametrize(
         "literal,valid",
-        [("[-7, 7]", True), ("[1.5, -2.5]", True), ("[1, 2]", True), ("[1, 'a']", False), ("[True, 1]", False)],
+        [
+            ("[-7, 7]", True),
+            ("[1.5, -2.5]", True),
+            ("[1, 2]", True),
+            ("[1, 'a']", False),
+            ("[True, 1]", False),
+            ("[k, k + 1]", True),
+            ("[1, k, 2.5]", False),
+        ],
     )
     def test_list_homogeneity_compares_element_types(self, literal, valid):
-        """-7 is a UnaryOp node, but it is an int like 7; 1 and 'a' are both Constant nodes."""
-        code = f"def f() -> int:\n    a = {literal}\n    return len(a)\n"
+        """Only literals are compared: -7 is a UnaryOp node but an int, and the converters type `k + 1`."""
+        code = f"def f() -> int:\n    k: int = 3\n    a = {literal}\n    return len(a)\n"
 
         assert StaticValidator().validate_code(code).is_valid is valid
 

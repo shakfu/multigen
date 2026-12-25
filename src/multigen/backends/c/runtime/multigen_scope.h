@@ -6,7 +6,9 @@
  * - A string the runtime allocates is a temporary: it joins `mgen_temps`, and each statement ends by
  *   releasing the temporaries it made.
  * - A str local or field owns its text: it takes over the newest temporary, or copies.
- * - MGEN_OWN registers a local in `mgen_owners`. Leaving its C scope drops it; so does a throw past it.
+ * - A new instance is a temporary too. Whatever stores it adds a reference, so it outlives the statement.
+ * - A list, dict or set is a box: its value follows its count. Names, fields and elements share a pointer to the value.
+ * - MGEN_OWN and MGEN_KEEP register a local in `mgen_owners`. Leaving its C scope drops it, as does a throw past it.
  */
 
 #ifndef MGEN_SCOPE_H
@@ -86,27 +88,120 @@ static inline void mgen_owner_leave(mgen_owner_t* owner) {
         (void*)&name, drop_object, mgen_owners}; \
     mgen_owners = &__mgen_own_##name
 
-/* Room for a container that lives until its statement ends; drop frees what it holds. */
-static inline void* mgen_temps_hold(size_t size, void (*drop)(void*)) {
-    void* object = calloc(1, size);
-    if (!object) abort();
-    mgen_temps_add(object, drop);
+/* MGEN_OWN for a pointer that is never rebound. Its own address is not taken, so C can hold it in a register. */
+#define MGEN_KEEP(name, drop_object) \
+    void* __mgen_kept_##name = name; \
+    MGEN_OWN(__mgen_kept_##name, drop_object)
+
+/* Hand a reference the caller holds to the running statement, which releases it at its end. */
+static inline void* mgen_temp_own(void* object) {
+    mgen_temps_add(object, mgen_release_temp);
     return object;
 }
 
-/* NAME##_drop_object frees the container whose address it is given: an STC value, or a pointer to a runtime map. */
-#define MGEN_DROP_VALUE(T) \
-    static inline void T##_drop_object(void* object) { T##_drop((T*)object); }
-#define MGEN_DROP_MAP(T) \
-    static inline void T##_drop_object(void* object) { T##_free(*(T##_t**)object); }
-static inline void multigen_string_array_drop_object(void* object) {
-    multigen_string_array_free(*(multigen_string_array_t**)object);
+/* Keep an instance read from a field or element until the statement ends: a call may remove it from there. */
+static inline void* mgen_temp_hold(void* object) {
+    return mgen_temp_own(mgen_retain(object));
+}
+
+/* Store an instance pointer. The value comes first: it may move the slot, or be reached through the old one. */
+#define MGEN_SET(slot, value) do { \
+    void* __mgen_new = (value); \
+    __typeof__(slot)* __mgen_slot = &(slot); \
+    void* __mgen_old = *__mgen_slot; \
+    *__mgen_slot = __mgen_new; \
+    mgen_release(__mgen_old); \
+} while (0)
+
+/* An empty container with one reference, which the caller holds. The count precedes the address returned. */
+static inline void* mgen_box_new(size_t size, void (*destroy)(void*)) {
+    return (mgen_instance_t*)multigen_new_instance(sizeof(mgen_instance_t) + size, destroy) + 1;
+}
+
+/* As mgen_box_new, for a list: it reuses the memory of a dead one. */
+static inline void* mgen_list_new(void (*destroy)(void*)) {
+    mgen_instance_t* list = mgen_list_pool;
+    if (!list) return mgen_box_new(MGEN_LIST_SIZE - sizeof(mgen_instance_t), destroy);
+    mgen_list_pool = list->next;
+    memset(list, 0, MGEN_LIST_SIZE);
+    list->refs = 1;
+    list->destroy = destroy;
+    return list + 1;
+}
+
+static inline void* mgen_box_retain(const void* value) {
+    if (value) ((mgen_instance_t*)value)[-1].refs++;
+    return (void*)value;
+}
+
+static inline void mgen_box_release(const void* value) {
+    if (value) mgen_release((mgen_instance_t*)value - 1);
+}
+
+/* Releases the container a local, or an element of a list, holds, given the address of the pointer to it. */
+static inline void mgen_box_release_slot(void* slot) {
+    void* value;
+    memcpy(&value, slot, sizeof value);
+    mgen_box_release(value);
+}
+
+/* As mgen_temp_own and mgen_temp_hold. */
+static inline void* mgen_box_temp(void* value) {
+    mgen_temps_add((mgen_instance_t*)value - 1, mgen_release_temp);
+    return value;
+}
+static inline void* mgen_box_hold(const void* value) {
+    return mgen_box_temp(mgen_box_retain(value));
+}
+
+/* As MGEN_SET. */
+#define MGEN_BOX_SET(slot, value) do { \
+    void* __mgen_new = (value); \
+    __typeof__(slot)* __mgen_slot = &(slot); \
+    void* __mgen_old = *__mgen_slot; \
+    *__mgen_slot = __mgen_new; \
+    mgen_box_release(__mgen_old); \
+} while (0)
+
+/* Defines how a container type is made: empty, or from a value that the box takes over. */
+#define MGEN_BOX(T) \
+    static inline void T##_destroy(void* header) { T##_drop((T*)((mgen_instance_t*)header + 1)); } \
+    static inline T* T##_new(void) { return (T*)mgen_box_new(sizeof(T), T##_destroy); } \
+    MGEN_BOX_FROM(T)
+#define MGEN_LIST(T) \
+    _Static_assert(sizeof(T) + sizeof(mgen_instance_t) == MGEN_LIST_SIZE, "a list object has another size"); \
+    static inline void T##_destroy(void* header) { \
+        T##_drop((T*)((mgen_instance_t*)header + 1)); \
+        ((mgen_instance_t*)header)->destroy = NULL; /* mgen_instance_free keeps its memory for the next list. */ \
+    } \
+    static inline T* T##_new(void) { return (T*)mgen_list_new(T##_destroy); } \
+    MGEN_BOX_FROM(T)
+#define MGEN_BOX_FROM(T) \
+    static inline T* T##_box(T value) { \
+        T* box = T##_new(); \
+        *box = value; \
+        return box; \
+    }
+
+/* Runs before each step of a loop over a set, whose table an insertion may move. */
+static inline void mgen_check_set_size(ptrdiff_t now, ptrdiff_t before) {
+    if (now != before) MGEN_RAISE(MGEN_ERROR_RUNTIME, "Set changed size during iteration");
 }
 
 /* Orders list[str] elements: strcmp on UTF-8 gives Python's code point order. */
 #define MGEN_DEFINE_COMPARE_CSTR \
     static inline int mgen_compare_cstr(const void* a, const void* b) { \
         return strcmp(cstr_str((const cstr*)a), cstr_str((const cstr*)b)); \
+    }
+
+/* str.split(), for a program that declares vec_cstr. */
+#define MGEN_DEFINE_SPLIT \
+    static inline vec_cstr* multigen_str_split(const char* text, const char* sep) { \
+        vec_cstr words = {0}; \
+        size_t size; \
+        for (const char* word; (word = multigen_str_split_next(&text, sep, &size));) \
+            vec_cstr_push(&words, cstr_from_n(word, (isize)size)); \
+        return vec_cstr_box(words); \
     }
 
 /* Every runtime function that returns a new string. A macro does not expand inside its own expansion. */

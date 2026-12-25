@@ -68,6 +68,14 @@ class EffectAnalysis:
         """Report whether evaluating expr may have effects; `is_str` tells whether an expression is a str."""
         return any(self._call_has_effects(n, is_str) for n in ast.walk(expr) if isinstance(n, ast.Call))
 
+    def of_call(self, call: ast.Call, is_str: Callable[[ast.expr], bool]) -> bool:
+        """As in_expression, for a call without its operands."""
+        return self._call_has_effects(call, is_str)
+
+    def is_method(self, name: str) -> bool:
+        """Report whether a class of the module defines a method of this name."""
+        return name in self._methods
+
     def _callables(self) -> Iterator[tuple[str, ast.FunctionDef]]:
         yield from self._functions.items()
         for name, methods in self._methods.items():

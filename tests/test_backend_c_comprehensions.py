@@ -206,7 +206,7 @@ def loop_sum(d: dict[int, int]) -> int:
 """
         c_code = self.converter.convert_code(python_code)
         assert (
-            "for (map_int_int_iter __mgen_it = map_int_int_begin(&d); __mgen_it.ref; map_int_int_next(&__mgen_it))"
+            "for (map_int_int_iter __mgen_it = map_int_int_begin(d); __mgen_it.ref; map_int_int_next(&__mgen_it))"
             in c_code
         )
         assert "long long k = __mgen_it.ref->first;" in c_code
@@ -233,7 +233,7 @@ def pair_list(d: dict[int, int]) -> list:
     return [k + v for k, v in d.items()]
 """
         c_code = self.converter.convert_code(python_code)
-        assert "map_int_int_iter __mgen_it = map_int_int_begin(&d)" in c_code
+        assert "map_int_int_iter __mgen_it = map_int_int_begin(d)" in c_code
         assert "vec_int_push(&__mgen_result, multigen_add_int(k, v));" in c_code
 
     def test_items_string_keys(self):
@@ -246,8 +246,8 @@ def f(d: dict[str, int]) -> int:
     return t
 """
         c_code = self.converter.convert_code(python_code)
-        assert "multigen_str_int_map_iter __mgen_it = multigen_str_int_map_begin(d);" in c_code
-        assert "char* k = __mgen_it.ref->key;" in c_code
+        assert "map_str_int_iter __mgen_it = map_str_int_begin(d);" in c_code
+        assert "char* k = __mgen_it.ref->first;" in c_code
 
     def test_items_float_values_need_an_element_annotation(self):
         """A bare `-> list` declares vec_int; the comprehension builds vec_double, which would not compile."""
@@ -265,7 +265,7 @@ def f(d: dict[str, float]) -> list[float]:
     return [v * 2.0 for k, v in d.items()]
 """)
         assert "vec_double __mgen_result = {0};" in c_code
-        assert "double v = __mgen_it.ref->value;" in c_code
+        assert "double v = __mgen_it.ref->second;" in c_code
 
     def test_items_loop_variable_read_after_loop(self):
         """k is read after the loop, so the loop assigns the function-scope k instead of declaring its own."""
@@ -417,7 +417,7 @@ def test_class_comprehension() -> list[Point]:
 """
         # A list of instances holds pointers; the forward typedef must precede the vec declaration.
         c_code = self.converter.convert_code(python_code)
-        assert "vec_Point_ptr test_class_comprehension(void)" in c_code
+        assert "vec_Point_ptr* test_class_comprehension(void)" in c_code
         assert "vec_Point_ptr_push(" in c_code
         assert c_code.index("typedef struct Point Point;") < c_code.index("#define i_type vec_Point_ptr")
 

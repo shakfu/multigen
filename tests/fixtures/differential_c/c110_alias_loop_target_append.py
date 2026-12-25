@@ -1,4 +1,4 @@
-"""C110: growing a loop target that is a list element is refused."""
+"""C110: growing a loop target grows the row it names."""
 
 
 def main() -> int:

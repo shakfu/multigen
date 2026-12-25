@@ -90,8 +90,8 @@ def f(m: list[list[int]]) -> int:
         pass
     return len(row)
 """)
-    assert "vec_int row = {0};" in c_code
-    assert "row = *vec_vec_int_at(&m, __mgen_i);" in c_code
+    assert "vec_int* row = NULL;" in c_code
+    assert "MGEN_BOX_SET(row, mgen_box_retain(*vec_vec_int_at(&(*m), __mgen_i)));" in c_code
 
 
 def test_break_outside_loop_refused() -> None:

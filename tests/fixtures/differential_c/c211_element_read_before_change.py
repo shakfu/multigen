@@ -1,4 +1,4 @@
-"""C211: a row read before a call that may move it is refused."""
+"""C211: a row read before a call that may move it stays in use."""
 
 
 def drop(g: list[list[int]]) -> int:

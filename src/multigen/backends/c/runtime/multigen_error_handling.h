@@ -140,7 +140,7 @@ typedef struct {
 // Strings and containers the running statement made and has not freed; see multigen_scope.h.
 typedef struct {
     void* memory;
-    void (*drop)(void*);  // Frees what a container holds; NULL for a string.
+    void (*drop)(void*);  // Frees what a container holds; mgen_release_temp for an instance; NULL for a string.
 } mgen_temp_t;
 
 typedef struct {
@@ -151,11 +151,54 @@ typedef struct {
 extern mgen_temps_t mgen_temps;
 void mgen_temps_add(void* memory, void (*drop)(void*));
 
+// A class instance starts with this header. Each local, field and element that holds the instance is one reference.
+typedef struct mgen_instance {
+    union {
+        long long refs;
+        struct mgen_instance* next;  // Once dead, the next instance to free.
+    };
+    void (*destroy)(void*);  // Frees what the fields hold.
+} mgen_instance_t;
+
+void mgen_instance_free(mgen_instance_t* instance);
+
+// Dead lists, whose memory the next lists reuse: every list object has the size below.
+extern mgen_instance_t* mgen_list_pool;
+#define MGEN_LIST_SIZE (sizeof(mgen_instance_t) + 3 * sizeof(void*))
+#if defined(__SANITIZE_ADDRESS__)
+#define MGEN_POOL_LISTS 0  // Reuse would hide a read of a freed list.
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MGEN_POOL_LISTS 0
+#endif
+#endif
+#ifndef MGEN_POOL_LISTS
+#define MGEN_POOL_LISTS 1
+#endif
+void mgen_release_temp(void* object);  // mgen_release, with one address in every C file.
+
+static inline void* mgen_retain(void* object) {
+    if (object) ((mgen_instance_t*)object)->refs++;
+    return object;
+}
+
+static inline void mgen_release(void* object) {
+    mgen_instance_t* instance = (mgen_instance_t*)object;
+    if (instance && --instance->refs == 0) mgen_instance_free(instance);
+}
+
+// Releases the instance a local or a list element holds, given the address of the pointer to it.
+static inline void mgen_release_slot(void* slot) {
+    void* object;
+    memcpy(&object, slot, sizeof object);
+    mgen_release(object);
+}
+
 static inline void mgen_temps_release(size_t mark) {
     while (mgen_temps.count > mark) {
         mgen_temp_t temp = mgen_temps.items[--mgen_temps.count];
         if (temp.drop) temp.drop(temp.memory);
-        free(temp.memory);
+        if (temp.drop != mgen_release_temp) free(temp.memory);
     }
 }
 

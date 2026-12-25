@@ -114,6 +114,24 @@ def containers() -> None:
     print(queue, sorted(queue), squares.count(9))
     del counts["and"]
     print(counts.pop("the"), counts.pop("dog", 0), counts.setdefault("cow", 1), counts)
+    prime: list[bool] = [n > 1 for n in range(12)]
+    for n in range(2, 12):
+        for multiple in range(n * 2, 12, n):
+            prime[multiple] = False
+    print([n for n in range(12) if prime[n]], sum(prime), prime[:4])
+    capitals: dict[str, str] = {"Peru": "Lima", "Chad": "N'Djamena"}
+    capitals["Oman"] = "Muscat"
+    print(capitals, capitals.get("Mali", "unknown"))
+    by_length: dict[int, list[str]] = {}
+    for word in "a stitch in time saves nine".split():
+        by_length.setdefault(len(word), []).append(word)
+    for word in by_length[4]:
+        print(word, end=" ")
+    print(by_length)
+
+    same: dict[int, list[str]] = by_length
+    same.setdefault(1, []).append("x")
+    print("two names, one dict:", by_length[1], len(by_length) == len(same))
 
 
 def comprehensions() -> None:

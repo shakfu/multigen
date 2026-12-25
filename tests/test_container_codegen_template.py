@@ -172,12 +172,12 @@ class TestTemplateVsHardcoded:
         assert "map_str_int_insert" in template_code
         assert "map_str_int_get" in template_code
 
-        # Hardcoded instantiates the runtime template under the str_int_map naming (different convention).
-        assert "#define MGEN_STR_MAP_T multigen_str_int_map" in hardcoded_code
+        # Hardcoded instantiates the runtime's string-keyed map template.
+        assert "#define MGEN_STR_MAP_T map_str_int" in hardcoded_code
         _assert_compiles(
             hardcoded_code,
-            'multigen_str_int_map_t* m = multigen_str_int_map_new(); multigen_str_int_map_insert(m, "a", 1);'
-            ' return (int)*multigen_str_int_map_get(m, "a") - 1;',
+            'map_str_int m = {0}; map_str_int_insert_or_assign(&m, "a", 1);'
+            ' return (int)map_str_int_get(&m, "a")->second - 1;',
         )
 
 

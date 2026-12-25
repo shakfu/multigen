@@ -1,6 +1,6 @@
-"""C refuses a bool stored in a container, which would print 1 where Python prints True.
+"""A bool may be stored only where a container is declared to hold bool: elsewhere C would print 1 for True.
 
-Probe c53 runs this end to end.
+Probes c53 and c216 run this end to end.
 """
 
 import pytest
@@ -16,25 +16,36 @@ def convert(body: str) -> str:
 @pytest.mark.parametrize(
     "body",
     [
-        "xs: list[bool] = [True]",
-        "d: dict[str, bool] = {}",
-        "d: dict[bool, int] = {}",
-        "s: set[bool] = set()",
-        "xs: list[list[bool]] = []",
         "xs: list[int] = []\n    xs.append(1 > 0)",
         "xs: list[int] = [1]\n    xs.insert(0, True)",
         "s: set[int] = set()\n    s.add(not False)",
         "xs: list[int] = [1, 2]\n    xs[0] = True",
         "d: dict[str, int] = {}\n    d['k'] = 2 > 1",
-        "d = {}\n    d[1] = True",
         "xs = []\n    xs.append(True)",
-        "xs: list[int] = [x > 1 for x in range(3)]",
-        "d: dict[int, int] = {x: x > 1 for x in range(3)}",
     ],
 )
-def test_bool_in_container_is_refused(body: str) -> None:
-    with pytest.raises(UnsupportedFeatureError, match="containers of bool are not supported"):
+def test_bool_in_a_container_of_int_is_refused(body: str) -> None:
+    with pytest.raises(UnsupportedFeatureError, match="is a bool where an int is declared"):
         convert(body)
+
+
+def test_bool_key_is_refused() -> None:
+    with pytest.raises(UnsupportedFeatureError, match=r"dict\[bool, int\] is not supported"):
+        convert("d: dict[bool, int] = {}")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "d = {}\n    d[1] = True",
+        "xs: list[list[bool]] = []",
+        "d: dict[str, bool] = {}",
+        "s: set[bool] = set()",
+        "xs: list[int] = [x > 1 for x in range(3)]",
+    ],
+)
+def test_container_of_bool_is_accepted(body: str) -> None:
+    assert "bool" in convert(body)
 
 
 def test_bool_from_container_read_is_accepted() -> None:

@@ -91,16 +91,15 @@ static inline size_t multigen_insert_at(long long index, size_t size) {
     return index < 0 ? 0 : index > (long long)size ? size : (size_t)index;
 }
 
-/*
- * A zeroed class instance on the heap. Instances are shared by pointer, as Python shares objects,
- * and freed with their owner if they have only one; see ownership.py.
- */
-static inline void* multigen_new_instance(size_t size) {
-    void* obj = calloc(1, size);
-    if (!obj) {
+/* A zeroed class instance on the heap, with one reference, which the caller holds. */
+static inline void* multigen_new_instance(size_t size, void (*destroy)(void*)) {
+    mgen_instance_t* instance = (mgen_instance_t*)calloc(1, size);
+    if (!instance) {
         abort();
     }
-    return obj;
+    instance->refs = 1;
+    instance->destroy = destroy;
+    return instance;
 }
 
 /*
