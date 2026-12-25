@@ -46,7 +46,7 @@
 
 - [ ] **Dict iteration order is unaudited in Haskell and OCaml.** Haskell's `Data.Map` iterates in key order, not insertion order. LLVM, C++, Rust and Go record insertion order.
 
-- [ ] **C never frees a cycle of instances, or a container in a NamedTuple field.** A loop that creates them grows. `docs/dev/c-allocation.md` proposes regions for cycles (rule R).
+- [ ] **C never frees a container or instance in a NamedTuple field.** A loop that creates them grows.
 
 - [ ] **`multigen check` omits a constraint diagnostic's remediation.** A two-`for` comprehension reports only "Validation failed for Comprehensions"; the constraint that names the cause ("One `for` clause per comprehension") is in `remediation` and never printed (`c96`).
 
@@ -64,21 +64,21 @@
 
 Each form below is refused with a diagnostic, so none gives a wrong answer. They do not block exit criterion 5 (`docs/dev/c-exit-criteria.md`).
 
-- [ ] **C refuses comprehensions over a call's result**, such as `str.split()`. Binding the result to a `list[str]` first works, and so does a `for` over the call.
-
 - [ ] **C dicts hold `int`, `float`, `bool`, `str`, class instances, or lists of the first four.** A dict of dicts or of sets is refused (`c223`), as are `bool` keys.
 
-- [ ] **C refuses `get(k)` without a default (`c165`), `popitem`, and comprehensions over a dict** (`[k for k in d]`). Comprehensions over `d.items()` work.
+- [ ] **C refuses `get(k)` without a default (`c165`) and `popitem`.**
+
+- [ ] **C refuses a comprehension over a set whose result may depend on the set's order**: a dict comprehension; a list comprehension or `list(s)`, unless `sorted`, `sum`, `min`, `max` or `len` consumes it; float elements in the first four (`c264`); and an element that may raise, if the module has a `try` (`c263`). `any()` and `all()` over a set refuse any condition that may raise (`c258`). `sorted`, `min` and `max` of a set with `key=` are refused, because equal keys keep the set's order (`c271`, `c277`).
 
 - [ ] **C refuses `--prefer container_mode=generated`.** Its templates fell behind the converter: list, dict and set programs failed to build. Support needs the templates brought level with the runtime containers, and tests that build in this mode.
 
-- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `sort(key=...)`, `del xs[i:j]`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); `any()` and `all()`; `min`/`max` of a `list[str]`; a `for` loop over a generator function's call; `in`, `index`, `count` and `remove` on a list of instances, which need `==`; `Callable` parameters; sets of instances and containers of NamedTuples (`c194`, `c196`).
+- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `Node | None` and `Optional[Node]`; a sort key that is a tuple or changes an object (`c272`); `default=` of `min` and `max`; `del xs[i:j]`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); a `for` loop over a `str` literal, concatenation or f-string (the shared validator refuses it); `min`/`max` of a `list[str]`; a `for` loop over a generator function's call; `in`, `index`, `count` and `remove` on a list of instances, which need `==`; `Callable` parameters; sets of instances and containers of NamedTuples (`c194`, `c196`).
 
 - [ ] **C refuses `str * int`, `==` of nested lists, dicts and sets, `<` of lists, indexing a literal or a call's result, and dict comprehensions with float keys** (`c147`, `c150`, `c156`, `c157`, `c210`). Each failed to build before it was refused.
 
 - [ ] **C reads a bare `list`, `dict` or `set` annotation as holding `int`** unless a literal value, or for a dict a store, gives the type (`c158`, `c214`). A non-int element is refused with a hint to name the element type (`c159`). Inferring the element type from appends, arguments and returns would accept more programs.
 
-- [ ] **C refuses set operators, `list * int`, `list.copy()` and `list()`.** They were emitted as C arithmetic on structs or as unknown calls, so they never built. Set operators and `list * int` are now refused (`c74`).
+- [ ] **C refuses set operators, `list * int` and `list.copy()`.** They were emitted as C arithmetic on structs or as unknown calls, so they never built. Set operators and `list * int` are now refused (`c74`).
 
 - [ ] **C module constants are scalars only.** `int`, `float`, `bool` and `str` constants are folded and declared; a module-level list, dict or call result is refused. Containers need an initializer that runs before `main`.
 

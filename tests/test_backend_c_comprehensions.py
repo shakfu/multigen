@@ -223,7 +223,7 @@ def filtered(d: dict[int, int]) -> int:
         c_code = self.converter.convert_code(python_code)
         assert "long long k = __mgen_it.ref->first;" in c_code
         assert "long long v = __mgen_it.ref->second;" in c_code
-        assert "if ((v > 20)) map_int_int_insert_or_assign(&__mgen_dict_result, k, v);" in c_code
+        assert "if ((v > 20)) map_int_int_insert_or_assign(&__mgen_result, k, v);" in c_code
         assert "typeof" not in c_code
 
     def test_list_comprehension_items(self):
@@ -348,7 +348,7 @@ def test_multiple_conditions() -> set:
 """
         c_code = self.converter.convert_code(python_code)
 
-        assert "if ((((x > 2)) && ((x < 8)))) set_int_insert(&__mgen_set_result, x);" in c_code
+        assert "if ((((x > 2)) && ((x < 8)))) set_int_insert(&__mgen_result, x);" in c_code
 
 
 class TestComprehensionsIntegration:

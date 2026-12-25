@@ -101,6 +101,18 @@ class TestPermittedForms:
         assert not PORTABLE.permitted_forms
         assert not STRICT_STATIC.permitted_forms
 
+    def test_only_a_sort_key_may_be_a_lambda(self):
+        sort = "def f(xs: list[int]) -> None:\n    xs.sort(key=lambda x: -x)\n"
+        best = "def f(xs: list[int]) -> int:\n    return max(xs, key=lambda x: -x)\n"
+        two = "def f(xs: list[int]) -> None:\n    xs.sort(key=lambda x, y=1: -x)\n"
+        bound = "def f() -> int:\n    g = lambda x: x\n    return 0\n"
+        c = StaticValidator(get_profile("c"))
+        assert c.validate_code(sort).is_valid
+        assert c.validate_code(best).is_valid
+        assert not StaticValidator(PORTABLE).validate_code(sort).is_valid
+        assert not c.validate_code(two).is_valid
+        assert not c.validate_code(bound).is_valid
+
     def test_portable_still_refuses_try_else(self):
         code = (
             "def f() -> None:\n    try:\n        pass\n    except ValueError:\n        pass\n    else:\n        pass\n"

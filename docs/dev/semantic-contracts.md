@@ -85,6 +85,6 @@ each slot type and storing context.
 
 ## Dict and set iteration order
 
-Dicts iterate in insertion order. A loop over a set is accepted only when its result
+Dicts iterate in insertion order. A loop or comprehension over a set is accepted only when its result
 does not depend on iteration order; CPython's set order is not reproduced.
 See the C entries in `CHANGELOG.md` and fixtures `c24`-`c28`.

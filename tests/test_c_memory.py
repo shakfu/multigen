@@ -427,6 +427,62 @@ if __name__ == "__main__":
     main()
 """
 
+# Cycles through a field, a list and both kinds of dict: in long-lived state, in a function, and left by a throw.
+CYCLES = """
+class Node:
+    def __init__(self, v: int) -> None:
+        self.v: int = v
+        self.name: str = "a name longer than the inline buffer " + str(v)
+        self.parent: "Node" = self
+        self.kids: list["Node"] = []
+        self.by_id: dict[int, "Node"] = {}
+        self.by_name: dict[str, "Node"] = {}
+        self.owner: list["Team"] = []
+
+
+class Team:
+    def __init__(self, lead: Node) -> None:
+        self.lead: Node = lead
+
+
+class State:
+    def __init__(self) -> None:
+        self.live: dict[int, Node] = {}
+
+
+def handle(state: State, i: int) -> int:
+    root: Node = Node(i)
+    kid: Node = Node(i + 1)
+    kid.parent = root
+    if i % 4 == 0:
+        root.kids.append(kid)
+    elif i % 4 == 1:
+        root.by_id[i] = kid
+    elif i % 4 == 2:
+        root.by_name["k"] = kid
+    else:
+        root.owner.append(Team(root))
+    state.live[i % 10] = root
+    if i % 3 == 0:
+        raise ValueError("left")
+    return kid.parent.v
+
+
+def main() -> None:
+    state: State = State()
+    total: int = 0
+    for i in range(1, ITERATIONS):
+        try:
+            total += handle(state, i)
+        except ValueError:
+            total += 1
+    print(total, len(state.live))
+
+
+if __name__ == "__main__":
+    main()
+"""
+
 PEAK = (
     "import resource, subprocess, sys; "
     "subprocess.run([sys.argv[1]], stdout=subprocess.DEVNULL, check=True); "
@@ -452,8 +508,8 @@ def _peak(source: str, iterations: int, tmp_path: Path) -> int:
 @pytest.mark.skipif(sys.platform == "win32", reason="needs the resource module")
 @pytest.mark.parametrize(
     "source",
-    [TEMPORARIES, STRINGS, CONTAINERS, INSTANCES, METHODS, DICTS, SHARED, REMOVED, SHARED_LISTS, SHARED_DICTS],
-    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts".split(),
+    [TEMPORARIES, STRINGS, CONTAINERS, INSTANCES, METHODS, DICTS, SHARED, REMOVED, SHARED_LISTS, SHARED_DICTS, CYCLES],
+    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles".split(),
 )
 def test_memory_does_not_grow(source: str, tmp_path: Path) -> None:
     """Twenty times the iterations keeps the peak within 1.5 times; leaking 16 bytes each would not."""

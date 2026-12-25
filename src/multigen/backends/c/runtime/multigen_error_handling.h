@@ -161,6 +161,7 @@ typedef struct mgen_instance {
 } mgen_instance_t;
 
 void mgen_instance_free(mgen_instance_t* instance);
+void mgen_instance_reclaim(mgen_instance_t* instance);  // Takes back the memory of a destroyed instance or list.
 
 // Dead lists, whose memory the next lists reuse: every list object has the size below.
 extern mgen_instance_t* mgen_list_pool;

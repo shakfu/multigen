@@ -1,7 +1,8 @@
 # C: allocation rules
 
-Status, 2026-12-25: reference counts are built for class instances (rule C, stage 1), lists (stage 2), and dicts and
-sets (stage 3). Regions (R) and stack allocation (S) are proposals. This continues criterion 6 of `c-exit-criteria.md`.
+Status, 2026-12-26: reference counts are built for class instances (rule C, stage 1), lists (stage 2), and dicts and
+sets (stage 3), and a collector frees cycles (stage 4). Stack allocation (S) is a proposal. This continues
+criterion 6 of `c-exit-criteria.md`.
 
 ## Decision
 
@@ -12,10 +13,11 @@ The compiler chooses the strategy per object:
 | Class instance | Reference count | built |
 | List, including a row of a list or dict | Reference count | built |
 | Dict or set | Reference count | built |
-| Instances in a cycle | Exit; regions (R) would free those that die with a call or loop iteration | proposed |
+| Instances in a cycle | Trial deletion over the counts | built |
 
-Counting comes before regions because a long-running program passes its state around, as in `handle(state, request)`.
-Rule R2 denies a region to such a function.
+Regions were the first proposal for cycles: free what a call or loop iteration created when it ends. They cannot help a
+long-running program. `handle(state, request)` may store what it creates in `state`, so the proof fails there.
+The collector needs no proof, and reuses the counts.
 
 No setting is proposed. A user cannot declare an object's lifetime safely: a wrong declaration reads freed memory,
 and checking it takes the same proof as inferring it.
@@ -36,60 +38,8 @@ Every strategy must keep these:
 | String temporary | At the end of its statement (`mgen_temps`) |
 | `str` local or field | On rebinding, and with its scope or instance; it copies or takes over its text |
 | Class instance, list, dict or set | When its count reaches 0 (rule C) |
-| Instances in a cycle, and containers in a NamedTuple | At exit |
-
-## Rule R: regions
-
-A region is one call of a function, or one iteration of a loop body. It has a list of the instances created while it
-is the innermost open region, including those that callees create.
-
-### When a function gets a region
-
-Let `K` be the classes the function may instantiate, directly or through calls. All of these must hold:
-
-- **R1.** It returns `None`, `int`, `float`, `bool` or `str`. A returned `str` is a copy.
-- **R2.** No parameter's type can reach a slot of a type in `K`. A slot is a field, or an element of a list or dict.
-- **R3.** It may create an instance of a class that can take part in a cycle. Otherwise counting frees everything.
-
-R2 compares types, not data flow. It rejects some safe functions, but needs no alias analysis. It is sound because the
-backend refuses the other ways out: mutable module globals, mutable class attributes and inheritance. A caught
-exception keeps only its type and text.
-
-| Function | Region? | Reason |
-|-|-|-|
-| `work(i: int) -> int` building a graph of `Node` | yes | |
-| `build(n: int) -> Node` | no | R1; its instances join the caller's region |
-| `add(g: Graph, v: int) -> None` creating a `Node`, where `Graph.nodes` is `list[Node]` | no | R2 |
-| `scale(p: Point, k: int) -> int` creating a `Point` that has only `int` fields | yes | `Point` has no slot that holds a `Point` |
-
-### When a loop body gets a region
-
-- **L1.** Each name bound in the body and read outside it, or read in the body before it is bound, is an `int`,
-  `float`, `bool` or `str`. This excludes a `prev` that keeps the last iteration's instance.
-- **L2.** R2 holds for each name bound outside the body and used in it, and for the loop's iterable.
-- **L3.** R1 holds for each `return` in the body.
-- **L4.** R3 holds for the body.
-
-### What the region frees
-
-- **F1.** Every instance joins the innermost open region when it is created.
-- **F2.** An instance whose count reaches 0 leaves its region first.
-- **F3.** The end of the region frees each remaining instance **shallowly**: the instance, its `str` fields, and its
-  containers whose count reaches 0. It does not release the instances they hold: those are in a region themselves, or
-  need one count subtracted if they are outside it.
-- **F4.** The region is declared before every other local of its block, so it closes after they are dropped.
-- **F5.** The region is an `MGEN_OWN` entry, so a throw past it closes it (I3).
-
-With no open region, an instance joins none, as today.
-
-### Representation
-
-- The instance header gains two links, previous and next, and needs a shallow free function beside the current one.
-- The list is doubly linked, so F2 takes constant time. An array of instances would grow in a loop whose instances
-  have owners, since freed entries leave gaps.
-- Instances still come from `calloc`. A bump arena, which frees one block at once, was not chosen: owners could not
-  free early, and a growing list would leave its old buffers behind. STC also fixes a container's allocator per type,
-  so an arena `list[int]` would be a different C type from the one other functions accept.
+| Instances in a cycle | When the collector runs (stage 4) |
+| Containers and instances in a NamedTuple | At exit |
 
 ## Rule S: stack allocation
 
@@ -121,8 +71,6 @@ Each instance starts with a header (`mgen_instance_t`): its count, and the funct
 - **C7.** At 0, the instance joins a list that one loop frees. Recursion would overflow the C stack on a long chain.
 - **C8.** A container of instances or lists releases its elements when it is freed.
 
-Cycles are never freed.
-
 ### Stage 2: lists (built)
 
 C1-C7 hold for lists as well. A list variable, field or element is a pointer to the STC value, which follows an
@@ -146,6 +94,25 @@ containers. `aliasing.py` and `ownership.py` are deleted.
 - **C14.** A loop over a set checks the set's size at each step. A change stops the program, as in CPython.
 - **C15.** `x.f += g()` binds `x` and the old `x.f` before it calls `g`, if `g` may change them.
 
+### Stage 4: cycles (built)
+
+A count never reaches 0 in a cycle. `multigen_cycles.c` finds those objects by trial deletion, as CPython's `gc` does:
+it subtracts the references found inside the graph from each count. An object with a remainder is held from outside.
+Whatever no such object leads to is garbage.
+
+- **C16.** Only a class whose fields can lead back to its own type takes part, directly or through a list or dict. Its
+  instances join a list, which costs 16 bytes each. Other classes and programs pay nothing.
+- **C17.** A collection starts when a new instance would exceed the limit: 1,000 instances, or twice the survivors of the last
+  collection. Its cost is thus a constant per instance made, and garbage is at most about half of the instances.
+- **C18.** Locals and temporaries are not listed anywhere. Each holds a count, so it shows as a reference from outside.
+  A parameter borrows from a caller that holds one.
+- **C19.** A reference the traversal misses, such as one in a NamedTuple, keeps an object alive. An omission leaks; it
+  cannot free early.
+- **C20.** The collector keeps 40 bytes for each instance alive at the peak, reused by the next collection.
+- **C21.** The program stops while a collection runs. The pause grows with the number of live instances of C16.
+
+The limit counts instances, not bytes. 1,000 dead cycles that each hold a large list stay until the next collection.
+
 ## Evidence
 
 Measured 2026-12-25 on macOS arm64 with `-O2`: 1,000,000 iterations. A loop that allocates nothing peaks at 1.4 MB.
@@ -156,13 +123,25 @@ Measured 2026-12-25 on macOS arm64 with `-O2`: 1,000,000 iterations. A loop that
 | The same, in a loop body | 17.5 MB | 1.6 MB |
 | `d[i % 10] = Item(i)` | 17.5 MB | 1.5 MB |
 | `d["k"] = [i, i + 1]` | 33.6 MB | 1.4 MB |
-| Two nodes that hold each other | 130.0 MB | 162.2 MB |
+| Two nodes that hold each other | 130.0 MB | 1.6 MB |
 | A list a function receives and returns | 33.6 MB | 1.5 MB |
 | A `dict[str, int]` a function receives and returns | 306.5 MB | 1.1 MB |
 | The same with a `dict[int, int]` or `set[int]` | refused | 1.1 MB |
 
-The header adds 16 bytes per instance, which is why the cycle grew. A hand-edited region freed it: 1.5 MB, and 75 ms
-where the program takes 46 ms.
+The collector, measured 2026-12-26 on the same machine against stage 3. `Node` has an `int` and a `Node` field:
+
+| Program | Before | Now |
+|-|-|-|
+| 1,000,000 pairs that hold each other: time | 22 ms | 60 ms |
+| The same: peak | 65.7 MB | 1.6 MB |
+| 3,000,000 dead cycles while 100,000 instances live: time | 43 ms | 142 ms |
+| The same: peak | 102.0 MB | 21.7 MB |
+| The same with 1,000,000 live: peak | 140.2 MB | 190.8 MB |
+| 300,000 trees of 15 nodes, no cycle: time | 170 ms | 181 ms |
+| The seven benchmarks, instructions | 1.00 | 0.96 to 1.00 |
+
+One collection takes 0.1 ms with 10,000 live instances, 1.2 ms with 100,000 and 15 ms with 1,000,000. These were
+allocated in sequence; scattered ones take longer.
 
 | Program | Time before | Time now |
 |-|-|-|
@@ -197,8 +176,8 @@ Dicts and sets as counted pointers, against stage 2:
 
 ## Order of work
 
-1. Regions, if real programs leak cycles.
-2. Stack allocation, if a profile shows that allocating instances matters.
+1. Stack allocation, if a profile shows that allocating instances matters.
+2. An incremental or generational collector, if a real program cannot accept the pause of C21.
 
 ## Tests
 
@@ -208,12 +187,11 @@ Dicts and sets as counted pointers, against stage 2:
 - `c107`-`c111`, `c220`-`c222`, `c240`-`c243` and `c246`: lists with several holders.
 - `c173`, `c237`, `c238`, `c244`, `c245` and `c247`-`c250`: dicts and sets with several holders. `SHARED_DICTS` in
   `test_c_memory.py` covers their memory.
-- For regions: a returned instance (R1), a callee that stores into its argument (R2), `prev = node` read in the next
-  iteration (L1), a cycle (F3), and a throw out of a region (F5).
+- `c274` and `CYCLES` in `test_c_memory.py`: cycles through a field, a list and both kinds of dict. The sanitizer run builds
+  every fixture with `MGEN_CYCLE_LIMIT=0`, which collects before most new instances.
 
 ## Alternatives
 
-- A tracing collector, such as Boehm GC, frees cycles and needs fewer converter changes. It adds a dependency and pauses,
-  and does not accept the programs that need shared containers.
+- A tracing collector, such as Boehm GC, replaces the counts. It adds a dependency, and frees acyclic garbage late.
 - A fixed memory limit, as embedded targets need, is a different design: it would refuse programs whose size cannot be
   bounded.

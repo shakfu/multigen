@@ -112,6 +112,9 @@ def containers() -> None:
     queue.extend(["alpha", "omega"])
     queue.sort(reverse=True)
     print(queue, sorted(queue), squares.count(9))
+    queue.sort(key=lambda w: w[-1])
+    print(queue, sorted(queue, key=len), sorted(set("queue")), list(range(4)), "ship" in {"ship", "boat"})
+    print(max(queue, key=len), min(queue, key=lambda w: w[1]), max(counts, key=counts.get))
     del counts["and"]
     print(counts.pop("the"), counts.pop("dog", 0), counts.setdefault("cow", 1), counts)
     prime: list[bool] = [n > 1 for n in range(12)]
@@ -138,7 +141,10 @@ def comprehensions() -> None:
     section("comprehensions")
     evens: list[int] = [x for x in range(10) if x % 2 == 0]
     cubes: dict[int, int] = {x: x**3 for x in range(4)}
-    print(evens, cubes)
+    print(evens, cubes, [n for n in cubes if cubes[n] > 1])
+    print(any(x > 7 for x in evens), all(x > 7 for x in evens))
+    letters: set[str] = {c for c in "comprehension" if c not in "aeiou"}
+    print(sorted(letters), sum(1 for c in "comprehension" if c in "aeiou"), len([c for c in letters if c > "m"]))
     words: list[str] = ["a", "abc", "ab"]
     print(sum(x * x for x in evens), max(len(w) for w in words), [w for w in words if len(w) > 1])
 
@@ -163,10 +169,12 @@ class Size(NamedTuple):
 class Node:
     def __init__(self, name: str) -> None:
         self.name: str = name
+        self.parent: Node = self
         self.children: list[Node] = []
 
     def add(self, child: "Node") -> "Node":
         self.children.append(child)
+        child.parent = self
         return child
 
     def show(self, indent: str) -> None:
@@ -187,6 +195,10 @@ def classes() -> None:
     root.add(Node("left")).add(Node("leaf"))
     root.add(Node("right"))
     root.show("")
+    for i in range(5000):  # Parent and child refer to each other; the program frees such cycles as it runs.
+        root = Node("root " + str(i))
+        root.add(Node("leaf"))
+    print("parent of the last leaf:", root.children[0].parent.name)
     points: list[Point] = [Point(i, i * i) for i in range(4)]
     for point in points:
         point.y += 1

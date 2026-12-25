@@ -70,8 +70,14 @@ REFUSED: dict[str, str] = {
     "c165_dict_get_no_default": "returns None for a missing key",
     "c178_augmented_store_call_in_key": "bind the container and key to variables first",
     "c179_augmented_store_reordered": "bind the right side to a variable first",
-    "c187_generator_expression_len": "is only supported as the argument of sum(), min(), max() or sorted()",
-    "c188_generator_expression_truth": "is only supported as the argument of sum(), min(), max() or sorted()",
+    "c187_generator_expression_len": "is only supported as the argument of sum(), min(), max(), sorted(), any() or all()",
+    "c188_generator_expression_truth": "is only supported as the argument of sum(), min(), max(), sorted(), any() or all()",
+    "c258_any_over_set_may_raise": "CPython's set order is not reproduced",
+    "c263_set_order_shown_by_exception": "CPython's set order is not reproduced",
+    "c264_float_sum_over_set": "CPython's set order is not reproduced",
+    "c271_sort_set_by_key": "CPython's set order is not reproduced",
+    "c277_max_key_over_set": "may depend on the order of a set",
+    "c272_sort_key_changes_list": "so it cannot be a sort key",
     "c194_list_of_namedtuples": "containers of NamedTuples are not supported",
     "c195_print_list_of_instances": "which Python prints by address",
     "c196_set_of_instances": "only list[P], dict[int, P] and dict[str, P]",
@@ -81,7 +87,6 @@ REFUSED: dict[str, str] = {
     "c07_with_non_open_manager": "with is only supported for open()",
     "c09_min_mixed_int_float": "min(1, 2.5) is not supported",
     "c13_field_assigned_two_types": "Field 'v' of 'P' is assigned both",
-    "c14_set_literal_unannotated": "Non-empty set literals are only supported in an annotated assignment",
     "c27_set_loop_order_dependent": "Iterating over set 's' is only supported when the result does not depend on order",
     "c41_int_literal_beyond_64_bits": "Integer literal 18446744073709551616 needs more than 64 bits",
     "h02_reannotate_other_type": "'x' is annotated as both float and int",
@@ -215,7 +220,15 @@ def test_c_probe_ignores_argument_order(program: Path, tmp_path: Path, monkeypat
 
 
 # Criterion 6 of docs/dev/c-exit-criteria.md. Opt-in (`make test-c-sanitize`): it rebuilds every probe.
-SANITIZE_FLAGS = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-g", "-O1"]
+# MGEN_CYCLE_LIMIT=0 looks for dead cycles before most new instances: freeing a live one shows as a bad read.
+SANITIZE_FLAGS = [
+    "-fsanitize=address,undefined",
+    "-fno-sanitize-recover=all",
+    "-fno-omit-frame-pointer",
+    "-g",
+    "-O1",
+    "-DMGEN_CYCLE_LIMIT=0",
+]
 
 
 @pytest.mark.slow
@@ -223,7 +236,7 @@ SANITIZE_FLAGS = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "
 @pytest.mark.parametrize("program", _params())
 def test_c_probe_is_sanitizer_clean(program: Path, tmp_path: Path) -> None:
     """Built with ASan and UBSan, a probe still matches CPython and reports nothing."""
-    # Objects that several holders share are not freed (docs/dev/c-exit-criteria.md), so leak detection stays off.
+    # A cycle, or a container in a NamedTuple, may still exist at exit, so leak detection stays off.
     env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1"}
     proc = _check_probe(program, tmp_path, SANITIZE_FLAGS, env)
     assert "runtime error:" not in proc.stderr, proc.stderr

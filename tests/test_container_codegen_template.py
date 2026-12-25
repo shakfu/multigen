@@ -181,6 +181,20 @@ class TestTemplateVsHardcoded:
         )
 
 
+def test_runtime_files_that_call_strdup_ask_for_posix() -> None:
+    """Under -std=c11 glibc declares strdup only on request; macOS always does, so a build there cannot tell."""
+    import re
+    from pathlib import Path
+
+    runtime = Path(__file__).parents[1] / "src/multigen/backends/c/runtime"
+    silent = [
+        path.name
+        for path in runtime.glob("*.c")
+        if re.search(r"(?<!\w)strdup\(", text := path.read_text()) and "#define _POSIX_C_SOURCE" not in text
+    ]
+    assert silent == []
+
+
 def _assert_compiles(code: str, main_body: str) -> None:
     """Compile generated container code with a main that uses it, and run it: exit status 0."""
     import shutil

@@ -290,6 +290,10 @@ int multigen_qsort_cmp_int(const void* a, const void* b) {
     return (x > y) - (x < y);
 }
 
+int multigen_qsort_cmp_bool(const void* a, const void* b) {
+    return *(const bool*)a - *(const bool*)b;
+}
+
 int multigen_qsort_cmp_double(const void* a, const void* b) {
     double x = *(const double*)a, y = *(const double*)b;
     return (x > y) - (x < y);
@@ -339,6 +343,33 @@ void multigen_stable_sort(void* base, size_t count, size_t size, int (*compare)(
     }
     if (from != base) memcpy(base, from, count * size);
     free(spare);
+}
+
+void multigen_sort_by_key(void* base, size_t count, size_t size, const void* keys, size_t key_size,
+                          int (*compare)(const void*, const void*), bool reverse) {
+    if (count < 2) return;
+    // Each record is a key, then its element, both padded to 8 bytes.
+    size_t at = (key_size + 7) / 8 * 8, stride = at + (size + 7) / 8 * 8;
+    char* records = malloc(count * stride);
+    if (!records) abort();
+    for (size_t i = 0; i < count; i++) {
+        memcpy(records + i * stride, (const char*)keys + i * key_size, key_size);
+        memcpy(records + i * stride + at, (char*)base + i * size, size);
+    }
+    multigen_stable_sort(records, count, stride, compare, reverse);
+    for (size_t i = 0; i < count; i++) memcpy((char*)base + i * size, records + i * stride + at, size);
+    free(records);
+}
+
+size_t multigen_best_key(const void* keys, size_t count, size_t size, int (*compare)(const void*, const void*),
+                         bool largest) {
+    const char* key = keys;
+    size_t best = 0;
+    for (size_t i = 1; i < count; i++) {
+        int order = compare(key + i * size, key + best * size);
+        if (largest ? order > 0 : order < 0) best = i;
+    }
+    return best;
 }
 
 /**

@@ -7,6 +7,7 @@
  *   releasing the temporaries it made.
  * - A str local or field owns its text: it takes over the newest temporary, or copies.
  * - A new instance is a temporary too. Whatever stores it adds a reference, so it outlives the statement.
+ * - Instances in a cycle are freed by multigen_cycles.h.
  * - A list, dict or set is a box: its value follows its count. Names, fields and elements share a pointer to the value.
  * - MGEN_OWN and MGEN_KEEP register a local in `mgen_owners`. Leaving its C scope drops it, as does a throw past it.
  */
@@ -17,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "multigen_cycles.h"
 #include "multigen_error_handling.h"
 #include "multigen_file_ops.h"
 #include "multigen_python_ops.h"
@@ -92,6 +94,18 @@ static inline void mgen_owner_leave(mgen_owner_t* owner) {
 #define MGEN_KEEP(name, drop_object) \
     void* __mgen_kept_##name = name; \
     MGEN_OWN(__mgen_kept_##name, drop_object)
+
+/* A list whose elements are held aside while sort() computes its keys: Python shows the list empty meanwhile. */
+typedef struct {
+    void* list;
+    void* held;
+    size_t size;
+} mgen_sorting_t;
+
+static inline void mgen_sort_end(void* slot) {
+    mgen_sorting_t* sorting = slot;
+    memcpy(sorting->list, sorting->held, sorting->size);
+}
 
 /* Hand a reference the caller holds to the running statement, which releases it at its end. */
 static inline void* mgen_temp_own(void* object) {

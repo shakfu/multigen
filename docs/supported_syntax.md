@@ -26,7 +26,8 @@ phase 1, so a rejected construct never reaches a backend.
 
 A backend profile can accept a form the shared rules refuse, when that backend
 translates it (`permitted_forms`). The `c` profile accepts `try`/`else`,
-`except (A, B)`, a `for` loop over a function call, and a literal negative index.
+`except (A, B)`, a `for` loop over a function call, a literal negative index, and
+a lambda as the `key=` of `sorted()`, `min()`, `max()` or `.sort()`.
 
 ## Constructs with no rule
 

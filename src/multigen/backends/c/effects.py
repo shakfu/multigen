@@ -12,7 +12,25 @@ from collections.abc import Callable, Iterator
 
 # Builtins that only compute a value. A module function of the same name replaces them.
 _PURE_BUILTINS = frozenset(
-    {"abs", "bool", "chr", "float", "int", "len", "max", "min", "ord", "range", "round", "set", "sorted", "str", "sum"}
+    {
+        "abs",
+        "all",
+        "any",
+        "bool",
+        "chr",
+        "float",
+        "int",
+        "len",
+        "max",
+        "min",
+        "ord",
+        "range",
+        "round",
+        "set",
+        "sorted",
+        "str",
+        "sum",
+    }
 )
 _PURE_STR_METHODS = frozenset(
     {

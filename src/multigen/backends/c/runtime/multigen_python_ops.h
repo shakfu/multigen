@@ -80,9 +80,17 @@ char* multigen_chr(long long code);
 void multigen_stable_sort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*),
                           bool reverse);
 
+/* Stable sort of a list by the key in the same position of a second array. */
+void multigen_sort_by_key(void* base, size_t count, size_t size, const void* keys, size_t key_size,
+                          int (*compare)(const void*, const void*), bool reverse);
+/* The position of the first smallest or largest key, for min() and max() with key=. There is at least one. */
+size_t multigen_best_key(const void* keys, size_t count, size_t size, int (*compare)(const void*, const void*),
+                         bool largest);
+
 /**
- * Comparators for sorting list[int] and list[float].
+ * Comparators for sorting list[int], list[float] and bool keys.
  */
+int multigen_qsort_cmp_bool(const void* a, const void* b);
 int multigen_qsort_cmp_int(const void* a, const void* b);
 int multigen_qsort_cmp_double(const void* a, const void* b);
 /* Where list.insert(index, x) puts x: an index outside the list is clamped to its ends. */

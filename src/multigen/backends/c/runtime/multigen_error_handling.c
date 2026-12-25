@@ -2,6 +2,8 @@
  * MultiGen Runtime Library - Error Handling Implementation
  */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include "multigen_error_handling.h"
 
 #include <stdbool.h>
@@ -152,6 +154,15 @@ void mgen_release_temp(void* object) {
 
 mgen_instance_t* mgen_list_pool = NULL;
 
+void mgen_instance_reclaim(mgen_instance_t* instance) {
+    if (MGEN_POOL_LISTS && !instance->destroy) {  // A list: see MGEN_LIST.
+        instance->next = mgen_list_pool;
+        mgen_list_pool = instance;
+    } else {
+        free(instance);
+    }
+}
+
 // Works through a list: freeing a long chain of instances by recursion would overflow the C stack.
 void mgen_instance_free(mgen_instance_t* instance) {
     static mgen_instance_t* dead;
@@ -163,12 +174,7 @@ void mgen_instance_free(mgen_instance_t* instance) {
     while ((instance = dead)) {
         dead = instance->next;
         instance->destroy(instance);
-        if (MGEN_POOL_LISTS && !instance->destroy) {  // A list: see MGEN_LIST.
-            instance->next = mgen_list_pool;
-            mgen_list_pool = instance;
-        } else {
-            free(instance);
-        }
+        mgen_instance_reclaim(instance);
     }
     draining = false;
 }

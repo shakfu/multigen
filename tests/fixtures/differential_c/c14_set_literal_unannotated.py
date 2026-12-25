@@ -1,4 +1,4 @@
-"""C14: an unannotated non-empty set literal is refused, since its elements were dropped."""
+"""C14: an unannotated non-empty set literal keeps its elements."""
 
 
 def main() -> int:

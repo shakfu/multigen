@@ -223,6 +223,7 @@ FORM_DELETE_ITEM = "delete_item"
 FORM_LOOP_OVER_ELEMENT = "loop_over_element"
 FORM_LOOP_OVER_CALL = "loop_over_call"
 FORM_NEGATIVE_INDEX = "negative_index"
+FORM_SORT_KEY = "sort_key"
 
 
 def _annotated_as(annotation: Optional[ast.expr], name: str) -> bool:
@@ -348,6 +349,24 @@ def _items_target_ids(tree: ast.AST) -> frozenset[int]:
     return frozenset(ids)
 
 
+def _sort_key_ids(tree: ast.AST) -> frozenset[int]:
+    """Identify one-argument lambdas passed as `key=` to `sorted()`, `min()`, `max()` or `.sort()`: these are called in place."""
+    return frozenset(
+        id(keyword.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id in ("sorted", "min", "max"))
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "sort")
+        )
+        for keyword in node.keywords
+        if keyword.arg == "key"
+        and isinstance(keyword.value, ast.Lambda)
+        and len(keyword.value.args.args) == 1
+        and sum(1 for _ in ast.iter_child_nodes(keyword.value.args)) == 1
+    )
+
+
 @dataclass(frozen=True)
 class ValidationContext:
     """Where a node sits, for rules whose meaning depends on position."""
@@ -356,6 +375,7 @@ class ValidationContext:
     items_targets: frozenset[int] = frozenset()
     receivers: frozenset[int] = frozenset()
     int_true_divisions: frozenset[int] = frozenset()
+    sort_keys: frozenset[int] = frozenset()
 
     def in_annotation(self, node: ast.AST) -> bool:
         """Whether this node is part of a type annotation."""
@@ -426,6 +446,7 @@ class StaticPythonSubsetValidator:
             items_targets=_items_target_ids(tree),
             receivers=receiver_arg_ids(tree),
             int_true_divisions=_int_true_division_ids(tree),
+            sort_keys=_sort_key_ids(tree),
         )
 
         # Check each node against our rules
@@ -919,6 +940,9 @@ class StaticPythonSubsetValidator:
             status=FeatureStatus.NOT_SUPPORTED,
             description="Lambda functions require function pointer support",
             ast_nodes=[ast.Lambda],
+            context_matcher=lambda node, context: (
+                FORM_SORT_KEY not in self.permitted_forms or id(node) not in context.sort_keys
+            ),
         )
 
         rules["exceptions"] = FeatureRule(

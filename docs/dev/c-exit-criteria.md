@@ -58,10 +58,9 @@ These decisions apply to every backend. Settle them before C work fixes their be
    (Apple clang on arm64 has no LeakSanitizer). A string, container or instance that dies within a loop
    iteration is freed in it, so peak memory does not grow with the iteration count. Done (2026-12-25) for
    strings, and for class instances, lists, dicts and sets, which count their references (`c198`, `c201`-`c204`,
-   `c226`-`c232`, `c240`-`c242`, `c247`-`c250`, `tests/test_c_memory.py`). These live until exit:
-   - instances that refer to each other in a cycle;
-   - a container in a NamedTuple field.
-   A loop that creates such objects still grows. `c-allocation.md` has the rules.
+   `c226`-`c232`, `c240`-`c242`, `c247`-`c250`, `tests/test_c_memory.py`). Done (2026-12-26) for instances in a cycle
+   (`c274`). A container or instance in a NamedTuple field still lives until exit, so a loop that creates such objects
+   grows. `c-allocation.md` has the rules.
 
 ## Evidence (2026-12-18)
 
@@ -96,7 +95,7 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - ~~`set[str]` maps to `set_int`.~~ Fixed (`c20_set_of_str`). Also fixed: `set.remove()` of a missing element did not raise
   (`c19_set_remove_missing`); `list[str]` elements were STC `cstr` used as ints (`c21_list_of_str_elements`).
 - ~~Set iteration order.~~ Order-dependent set loops are refused (`c27_set_loop_order_dependent`).
-- Comprehensions over a `str.split()` result (`multigen_string_array_t*`) are refused.
+- ~~Comprehensions over a `str` or a `str.split()` result.~~ Fixed (`c254`, `c259`).
 - `str` code points (`len`, index, slice, `find`), `split`, the `strip` family, `find`/`replace` arguments: fixed (`c22_str_code_points`).
 - `upper()`/`lower()`: fixed with tables generated from CPython (`c23_str_case_mapping`).
 - ~~`print()` of containers printed an address.~~ Lists and dicts print their repr (`c161`, `c162`);
@@ -104,7 +103,7 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - `str.startswith` and the other missing string methods: list the gaps against
   the methods `supported_syntax.md` names.
 - Inheritance and `super()`: the validator accepts them, so either support or refuse them.
-- `sum()` over an expression (a call or a comprehension), not just a variable.
+- ~~`sum()` over an expression, not just a variable.~~ Fixed; `sorted`, `sum`, `min` and `max` also take a dict, set or `str` (`c262`).
 - ~~Dict iteration: H7 (`str` keys), H12 (insertion order), `for k in d`.~~ Fixed (`c24_dict_insertion_order`).
   Also fixed: `d[k] = v` kept the old value of an int key; adding a key during iteration now raises
   `RuntimeError` (`c25_dict_changed_during_iteration`).
@@ -112,8 +111,8 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - ~~Dicts of `str` and of lists.~~ Fixed (`c217`-`c219`): a dict owns its `str` values, and `d[k]` of a dict of lists is the stored list.
 - ~~A callee that grows a row, or a later change to a row a `for` target still names, printed the old row.~~ Refused (`c220`, `c221`).
 - List methods, `sort(reverse=...)`, `==` on lists of `int`, `float` or `str`, dict `pop`, `setdefault`, `update`, `clear`,
-  and `del c[k]` are translated (`c205`, `c206`). Still refused: `sort(key=...)`, `list.copy`, `dict.popitem`, `del xs[i:j]`,
-  and comprehensions over a dict.
+  and `del c[k]` are translated (`c205`, `c206`). `sort(key=...)`, `list(x)`, `set(x)` and `dict(d)` too (`c267`, `c269`), and `min` and `max` with `key=` (`c276`). Still refused: `list.copy`, `dict.popitem`
+  and `del xs[i:j]`.
 - `except X as e` gives `str(e)` (`c207`). A text that varies between CPython versions, such as that of `1 // 0`, stops the
   program when it is read (`c212`).
 - Type gaps: unannotated retyping keeps the first type.
@@ -149,7 +148,7 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | Final | `c27` set loop that depends on order | Contract: `semantic-contracts.md` |
 | Final | `c41` int literal beyond 64 bits | Contract: `semantic-contracts.md` |
 | Final | `s06` binding `int`, `float`, `bool` | Would change what the type names mean |
-| Final | `c14` unannotated set literal | An annotation is the workaround |
+| ~~Final~~ Fixed | `c14` unannotated set literal | `c268` |
 | ~~Gap~~ Fixed | `c04` `for`/`while` with `else` | `c61` |
 | ~~Gap~~ Fixed | `c05` `except (A, B)` | `c63`; permitted by the `c` profile only |
 | ~~Gap~~ Fixed | `c06` `try`/`else` | `c63`, `c64`; permitted by the `c` profile only |
@@ -177,9 +176,15 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | ~~Final~~ Fixed | `c174`, `c175` one list passed as two arguments to a callee that changes it | As `c107`-`c111` |
 | Final | `c178`, `c179` `t[k] op= v` whose key calls a function, or whose right side calls one when the target goes through a field or row | C evaluates the target twice; bind it to a variable |
 | ~~Final~~ Fixed | `c181` loop over a returned list field that the body resizes | As `c107`-`c111` |
-| Final | `c187`, `c188` generator expression outside `sum`, `min`, `max`, `sorted` | C builds a list; use a list comprehension |
+| Final | `c187`, `c188` generator expression outside `sum`, `min`, `max`, `sorted`, `any`, `all` | C builds a list; use a list comprehension |
 | ~~Final~~ Fixed | `c115` list parameter both mutated and rebound | As `c107`-`c111` |
 | Final | `c116`-`c132`, `c136`-`c143` a value of another type than the declared one | Contract: `semantic-contracts.md` |
+| Final | `c258` `any()` or `all()` over a set, with a condition that may raise | Contract: `semantic-contracts.md` |
+| Final | `c263` a comprehension over a set whose elements may raise, in a module with a `try` | The handler shows which element came first |
+| Final | `c264` `sorted`, `sum`, `min` or `max` of floats from a set | A float sum, a `nan` and the sign of a zero depend on the order |
+| Final | `c271` `sorted(s, key=...)` of a set | Elements with equal keys keep the set's order |
+| Final | `c277` `max(s, key=...)` of a set | Of elements with equal keys, the set's order picks one |
+| Final | `c272` a sort key that changes an object | CPython raises `ValueError` if it changes the list |
 | Gap | `c156` dict comprehension with float keys | `TODO.md` |
 | Gap | `c157` index of a call's result | `TODO.md` |
 | Gap | `c159` non-int element under a bare `list`, `dict` or `set` annotation | `TODO.md` |
