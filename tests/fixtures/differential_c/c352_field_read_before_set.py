@@ -5,7 +5,6 @@ class A:
     def __init__(self) -> None:
         self.show()
 
-
     def show(self) -> None:
         print("A")
 

@@ -50,7 +50,7 @@ from .container_codegen import ContainerCodeGenerator
 from .containers import CContainerSystem
 from .effects import EffectAnalysis
 from .enhanced_type_inference import EnhancedTypeInferenceEngine, InferredType, TypeConfidence
-from .enum_classes import ENUM_PREFIX, MEMBER, is_enum_class, readable_members, rewrite_enums
+from .enum_classes import is_enum_class, readable_members, rewrite_enums
 from .exception_classes import (
     CAUGHT,
     EXIT,
@@ -63,7 +63,7 @@ from .exception_classes import (
 from .ext.stc.nested_containers import NestedContainerManager
 from .finally_blocks import LEFT, RAISES, Leave, RaiseAgain, finally_number, rewrite_finally
 from .inheritance import CLASS_NAME, DOWN, IS, TEXT, UP, Hierarchy, cast, cast_to
-from .module_state import GLOBAL_FIELD, PYTHON_MAIN, STATICS, STATICS_CLASS, bound_names
+from .module_state import ENUM_PREFIX, GLOBAL_FIELD, MEMBER, PYTHON_MAIN, STATICS, STATICS_CLASS, bound_names
 from .optional_values import (
     VALUE,
     OptionalValues,

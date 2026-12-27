@@ -1,4 +1,5 @@
 """C403: Enum members, name, value, comparison, iteration, lookup, dict keys and sets."""
+
 from enum import Enum, auto
 
 

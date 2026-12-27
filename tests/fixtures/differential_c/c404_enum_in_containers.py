@@ -1,4 +1,5 @@
 """C404: Enum members in dataclasses, tuples, globals, defaults and optional values."""
+
 import enum
 from dataclasses import dataclass
 

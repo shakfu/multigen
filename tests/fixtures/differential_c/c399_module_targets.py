@@ -1,4 +1,5 @@
 """C399: a script without main(): globals as tuple, chained and loop targets."""
+
 lo: int
 hi: int
 lo, hi = 3, 9

@@ -6,8 +6,7 @@ from dataclasses import dataclass
 
 class Animal(ABC):
     @abstractmethod
-    def speak(self) -> str:
-        ...
+    def speak(self) -> str: ...
 
     def twice(self) -> str:
         return self.speak() + self.speak()

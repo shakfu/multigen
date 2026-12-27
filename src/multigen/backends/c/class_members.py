@@ -17,9 +17,8 @@ import copy
 from collections.abc import Iterator
 
 from ..errors import UnsupportedFeatureError
-from .enum_classes import ENUM_PREFIX
 from .inheritance import NEUTRAL_BASES, Hierarchy, private_names, refusal
-from .module_state import STATICS, STATICS_CLASS, literal_type, place_statics, rewrite_state
+from .module_state import ENUM_PREFIX, STATICS, STATICS_CLASS, literal_type, place_statics, rewrite_state
 from .tuple_values import called
 
 SETTER = "__set"

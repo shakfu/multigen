@@ -1,5 +1,6 @@
 """C405: an exception of the module that its own statements raise, caught and not."""
 
+
 class E2(ValueError):
     def __init__(self, code: int) -> None:
         super().__init__("code " + str(code))

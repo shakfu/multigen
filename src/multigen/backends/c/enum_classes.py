@@ -122,7 +122,7 @@ class _Enum:
                 self.type = held
                 self.members[target.id] = next((n for n, v in known.items() if v == folded), target.id)
                 known[target.id] = folded
-                self.values[target.id] = value if isinstance(value, ast.Tuple) else ast.Constant(folded)  # type: ignore[arg-type]
+                self.values[target.id] = value if isinstance(value, ast.Tuple) else ast.Constant(folded)
             elif not isinstance(stmt, ast.Pass) and not (
                 isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
             ):
