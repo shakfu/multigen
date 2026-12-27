@@ -285,8 +285,11 @@ static inline size_t multigen_hash_mix(size_t hash, size_t value) {
     uint64_t mixed = ((uint64_t)hash ^ (uint64_t)value) * 0x9E3779B97F4A7C15u;
     return (size_t)(mixed ^ (mixed >> 32));
 }
-/* Raise the ValueError of unpacking `size` elements into `wanted` targets. */
-void multigen_check_unpack(long long size, long long wanted);
+/* Raise the ValueError of unpacking `size` elements into `wanted` targets, or into more with a starred one. */
+void multigen_check_unpack(long long size, long long wanted, bool starred);
+
+/* Raise the TypeError of a call that spreads `size` elements over `wanted` parameters, or over more with *args. */
+void multigen_check_arguments(long long size, long long wanted, bool more, const char* function);
 
 #define multigen_missing_key(key) \
     _Generic((key), \

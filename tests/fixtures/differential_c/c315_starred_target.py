@@ -1,4 +1,4 @@
-"""C315: refused: a starred target."""
+"""C315: a starred target of a display."""
 
 
 def main() -> int:

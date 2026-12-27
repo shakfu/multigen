@@ -836,13 +836,21 @@ void print_string(const char* str) {
     printf("%s\n", str ? str : "");
 }
 
-void multigen_check_unpack(long long size, long long wanted) {
+void multigen_check_arguments(long long size, long long wanted, bool more, const char* function) {
+    if (size == wanted || (more && size > wanted)) return;
+    char message[256];
+    snprintf(message, sizeof message, "%s() takes %lld arguments after `*` but %lld were given", function, wanted, size);
+    mgen_throw(MGEN_ERROR_TYPE, message);
+}
+
+void multigen_check_unpack(long long size, long long wanted, bool starred) {
     char message[96];
     if (size < wanted) {
-        snprintf(message, sizeof message, "not enough values to unpack (expected %lld, got %lld)", wanted, size);
+        snprintf(message, sizeof message, "not enough values to unpack (expected %s%lld, got %lld)",
+                 starred ? "at least " : "", wanted, size);
         mgen_raise(MGEN_ERROR_VALUE, message);
     }
-    if (size > wanted) {
+    if (size > wanted && !starred) {
         // Python 3.14 adds the number it got.
         snprintf(message, sizeof message, "too many values to unpack (expected %lld)", wanted);
         mgen_throw(MGEN_ERROR_VALUE, message);

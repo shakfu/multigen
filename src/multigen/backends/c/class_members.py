@@ -17,6 +17,7 @@ import copy
 from collections.abc import Iterator
 
 from ..errors import UnsupportedFeatureError
+from .call_arguments import add_first, drop_first, forwarded
 from .inheritance import NEUTRAL_BASES, Hierarchy, private_names, refusal
 from .module_state import ENUM_PREFIX, STATICS, STATICS_CLASS, literal_type, place_statics, rewrite_state
 from .tuple_values import called
@@ -328,7 +329,7 @@ class Members:
         if owner:
             args = copy.deepcopy(self.hierarchy.methods(owner)["__init__"].args)
             above = ast.Attribute(ast.Call(_name("super"), [], []), "__init__", ast.Load())
-            body = [ast.Expr(ast.Call(above, [_name(a.arg) for a in args.args[1:]], []))]
+            body = [ast.Expr(ast.Call(above, *forwarded(args, skip=1)))]
         made = ast.FunctionDef("__init__", args, body, [], ast.Constant(None))
         return ast.fix_missing_locations(ast.copy_location(made, node))
 
@@ -351,7 +352,7 @@ class Members:
             if (owner, method) in self.of_class:
                 if not made.args.args or made.args.args[0].arg != "cls":
                     raise refusal(source, f"The first parameter of the class method {name}.{method}() must be cls")
-                del made.args.args[0]
+                drop_first(made.args)
             for sub in ast.walk(made):
                 if called(sub) == "super":  # type: ignore[arg-type]
                     raise refusal(sub, f"super() in {name}.{method}(), which has no self, is not supported")
@@ -395,8 +396,8 @@ class Members:
         target = self.lifted(name, method)
         source = next(f for f in self._lifted.values() if f.name == target)
         args = copy.deepcopy(source.args)
-        call = ast.Call(_name(target), [_name(a.arg) for a in args.args], [])
-        args.args.insert(0, ast.arg("self"))
+        call = ast.Call(_name(target), *forwarded(args))
+        add_first(args, "self")
         nothing = source.returns is None or ast.unparse(source.returns) == "None"
         body: ast.stmt = ast.Expr(call) if nothing else ast.Return(call)
         made = ast.FunctionDef(method, args, [body], [], copy.deepcopy(source.returns))

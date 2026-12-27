@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 
+from .call_arguments import positional_names
 from .inheritance import refusal
 from .tuple_values import called
 
@@ -133,7 +134,9 @@ class ExceptionClasses:
             if store not in init.body:
                 raise refusal(init, f"__init__ of '{name}' does not call super().__init__() unconditionally")
             return
-        params = init.args.args[1:]
+        if getattr(init.args, "collects", False):
+            raise refusal(init, f"The text of '{name}' depends on `*`: call super().__init__(text)")
+        params = [ast.arg(p) for p in positional_names(init.args)[1:]]
         if len(params) > 1:
             raise refusal(init, f"The text of '{name}' would be a tuple: call super().__init__(text)")
         init.body.insert(0, self._store(ast.Name(params[0].arg, ast.Load()) if params else ast.Constant(""), init))

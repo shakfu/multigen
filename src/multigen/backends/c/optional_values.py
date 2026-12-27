@@ -25,15 +25,19 @@ from typing import TYPE_CHECKING, Any
 
 from ..converter_utils import escape_string_for_c_family
 from ..errors import UnsupportedFeatureError
+from .call_arguments import SPREAD
 from .chained_comparisons import Once
 from .exception_classes import BUILTIN, EXIT
 from .inheritance import UP, cast
+from .match_statements import ANY, MAPPING, SEQUENCE
 from .module_state import ENUM_PREFIX
 from .named_expressions import assigned_names
 from .tuple_values import (
     FIELD,
     ITEM,
+    MATCHES,
     REPR,
+    REST,
     UNPACK,
     Substitute,
     TupleTypes,
@@ -43,6 +47,7 @@ from .tuple_values import (
     is_tuple_helper,
     listed,
     parts_of,
+    star_of,
 )
 
 if TYPE_CHECKING:
@@ -168,6 +173,8 @@ def _facts(test: ast.expr) -> tuple[set[str], set[str]]:
         return _facts(test.target)
     if isinstance(test, ast.Name):
         return {test.id}, set()
+    if isinstance(test, ast.Call) and called(test) == MATCHES:
+        return {n.id for n in test.args[:1] if isinstance(n, ast.Name)}, set()
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
         true, false = _facts(test.operand)
         return false, true
@@ -240,6 +247,10 @@ def _holds_value(expr: ast.expr | None) -> bool:
         return _holds_value(expr.values[-1]) and (isinstance(expr.op, ast.Or) or all(map(_holds_value, expr.values)))
     literals = (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.SetComp, ast.DictComp, ast.JoinedStr)
     return isinstance(expr, (ast.BinOp, ast.UnaryOp, ast.Compare, *literals))
+
+
+def _call_len(expr: ast.expr) -> ast.expr:
+    return ast.Call(ast.Name("len", ast.Load()), [expr], [])
 
 
 def _text_of(expr: ast.expr) -> ast.expr:
@@ -1390,15 +1401,90 @@ class OptionalValues:
                     setattr(new, field, replace.visit(copy.deepcopy(part)))
         return new  # type: ignore[no-any-return]
 
+    def _rest(self, call: ast.Call) -> ast.expr:
+        """Return the list that a starred target takes of a list, str or tuple."""
+        source, *counts = call.args
+        before, after = (c.value for c in counts if isinstance(c, ast.Constant) and isinstance(c.value, int))
+        made: ast.expr
+        if self.is_tuple(slot := self._type(source)):
+            taken = range(before, len(self.fields(slot)) - after)
+            if len({self.fields(slot)[at] for at in taken}) != 1:
+                raise UnsupportedFeatureError(
+                    f"{ast.unparse(source)}: a starred target takes one or more elements of a tuple, all of one type"
+                )
+            made = ast.List([self._read_item(source, at) for at in taken], ast.Load())
+        else:
+            end = ast.UnaryOp(ast.USub(), ast.Constant(after)) if after else None
+            made = ast.Subscript(source, ast.Slice(ast.Constant(before), end), ast.Load())
+            if slot == "char*":
+                made = listed(made, self._temporary("each"))
+        return self.expression(ast.fix_missing_locations(ast.copy_location(made, call)))
+
+    def elements_of(self, expr: ast.expr) -> list[ast.expr] | None:
+        """Return the reads of each element of a tuple, or None for another value."""
+        if not self.is_tuple(slot := self._type(expr)):
+            return None
+        again = ast.Name(expr.target.id, ast.Load()) if isinstance(expr, ast.NamedExpr) else expr
+        whole = [expr] + [again] * (len(self.fields(slot)) - 1)
+        return [ast.Subscript(copy.deepcopy(w), ast.Constant(at), ast.Load()) for at, w in enumerate(whole)]
+
+    def _pattern(self, call: ast.Call) -> ast.expr:
+        """Return the test of a pattern on a value: its type decides all but the length of a list and None."""
+        value, *given = call.args
+        kind, *sizes = (g.value for g in given if isinstance(g, ast.Constant))
+        if kind == ANY:
+            call.args = [self.expression(value), *given]
+            return call
+        slot = self._type(value)
+        plain = self._plain_type(slot)
+        items = self.is_tuple(plain)
+        fits = {
+            SEQUENCE: items or plain.startswith("vec_"),
+            MAPPING: plain.startswith("map_"),
+            "int": plain in ("int", "bool"),
+            "tuple": items,
+        }
+        prefixes = {"list": "vec_", "dict": "map_", "set": "set_"}
+        if isinstance(kind, str) and kind in prefixes:
+            fits[kind] = plain.startswith(prefixes[kind])
+        tests: list[ast.expr] = []
+        matched = bool(fits.get(str(kind), kind in (plain, _PYTHON_NAMES.get(plain))))
+        if self.is_optional(slot) or (items and self._converter._may_be_none(value)):
+            tests.append(ast.Compare(copy.deepcopy(value), [ast.IsNot()], [ast.Constant(None)]))
+        if isinstance(kind, bool):
+            matched = plain == "bool"
+            setattr(value, "known", True)  # noqa: B010
+            tests.append(value if kind else ast.UnaryOp(ast.Not(), value))
+        if kind == SEQUENCE and matched:
+            size, least = sizes[0], len(sizes) > 1
+            if items:
+                count = len(self.fields(plain))
+                matched = count == size or (least and count > int(str(size)))
+            else:
+                setattr(value, "known", True)  # noqa: B010
+                op = ast.GtE() if least else ast.Eq()
+                tests.append(ast.Compare(_call_len(value), [op], [ast.Constant(size)]))
+        if not matched:
+            wanted = f"a {kind!s}" if kind in (SEQUENCE, MAPPING) else str(kind)
+            if kind == SEQUENCE and sizes:
+                wanted += f" of {'at least ' if len(sizes) > 1 else ''}{sizes[0]!s}"
+            shown = _shown_type(slot) or "a value of unknown type"
+            raise UnsupportedFeatureError(f"{ast.unparse(value)} is {shown}, which never matches {wanted}")
+        made = tests[0] if len(tests) == 1 else ast.BoolOp(ast.And(), tests) if tests else ast.Constant(True)
+        return self.expression(ast.fix_missing_locations(ast.copy_location(made, call)))
+
     def _check_shape(self, target: ast.expr, c_type: str) -> None:
         """Refuse to take a value apart into another number of names, for which Python raises ValueError."""
         if not isinstance(target, (ast.Tuple, ast.List)):
             return
-        if not self.is_tuple(c_type) or len(self.fields(c_type)) != len(target.elts):
-            raise UnsupportedFeatureError(
-                f"{ast.unparse(target)} needs tuples of {len(target.elts)} elements to take apart"
-            )
-        for part, field in zip(target.elts, self.fields(c_type)):
+        size, star = len(self.fields(c_type)) if self.is_tuple(c_type) else -1, star_of(target)
+        if size < len(target.elts) - 1 if star is not None else size != len(target.elts):
+            least = f"at least {len(target.elts) - 1}" if star is not None else str(len(target.elts))
+            raise UnsupportedFeatureError(f"{ast.unparse(target)} needs tuples of {least} elements to take apart")
+        fields = self.fields(c_type)
+        if star is not None:
+            fields[star : star + 1 + size - len(target.elts)] = [""]
+        for part, field in zip(target.elts, fields):
             self._check_shape(part, field)
 
     def _comprehension(
@@ -1475,11 +1561,23 @@ class OptionalValues:
             if not held.startswith("vec_") and held != "char*":
                 raise UnsupportedFeatureError(f"zip() of {ast.unparse(new.args[0])}: use lists, strings or ranges")
             return self.expression(ast.copy_location(ast.Subscript(new.args[0], new.args[1], ast.Load()), expr))
+        if name == REST:
+            return self._rest(new)
+        if name == SPREAD:
+            new.args = [self.expression(new.args[0]), *new.args[1:3], self.expression(new.args[3]), new.args[4]]
+            return new
+        if name == MATCHES:
+            return self._pattern(new)
         if name == UNPACK:
+            if self.is_optional(self._type(new.args[0])):
+                new.args = [self._checked(new.args[0], "cannot unpack non-iterable NoneType object"), *new.args[1:]]
             slot, count = self._type(new.args[0]), new.args[1]
-            if self.is_tuple(slot) and isinstance(count, ast.Constant) and len(self.fields(slot)) != count.value:
+            assert isinstance(count, ast.Constant) and isinstance(count.value, int)
+            size = len(self.fields(slot)) if self.is_tuple(slot) else count.value
+            least = "at least " if len(new.args) > 2 else ""
+            if size < count.value or (size > count.value and not least):
                 raise UnsupportedFeatureError(
-                    f"{ast.unparse(new.args[0])} has {len(self.fields(slot))} elements, not {ast.unparse(count)}: "
+                    f"{ast.unparse(new.args[0])} has {size} elements, not {least}{count.value}: "
                     "Python raises ValueError"
                 )
             return new

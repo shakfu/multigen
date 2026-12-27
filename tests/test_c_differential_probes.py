@@ -104,7 +104,6 @@ REFUSED: dict[str, str] = {
     "c312_tuple_of_list_as_key": "tuple[int, list[int]] as a dict key or set element",
     "c313_tuple_of_instance_as_key": "tuple[A, int] as a dict key or set element",
     "c314_tuple_plus_tuple": "cannot determine the type of (1, 2) + (3",
-    "c315_starred_target": "Starred",
     "c319_keep_dict_view": "use list(ages.keys())",
     "c320_compare_dict_view": "use list(ages.keys())",
     "c321_index_type": "'a' is a str where an int is declared",
@@ -127,6 +126,12 @@ REFUSED: dict[str, str] = {
     "c406_module_name_may_be_unbound": "'kind' may have no value after the module's statements",
     "c414_member_stored_as_int": "Level.LOW is stored as int, which would lose that it is a member of Level",
     "c419_member_printed_as_int": "Level.TOP is stored as int, which would lose that it is a member of Level",
+    "c435_starred_empty_tuple_part": "a starred target takes one or more elements of a tuple",
+    "c442_match_never": "x is int, which never matches str",
+    "c443_match_mapping_rest": "`**rest` is not supported",
+    "c448_star_parameter_printed": "use list(xs)",
+    "c449_star_over_defaults": "none of them may have a default",
+    "c450_double_star": "`**` in a call is not supported",
     "c416_exit_with_list": "use an int, bool, str or None",
 }
 

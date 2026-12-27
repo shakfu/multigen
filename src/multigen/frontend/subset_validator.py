@@ -225,6 +225,8 @@ FORM_LOOP_OVER_ELEMENT = "loop_over_element"
 FORM_LOOP_OVER_CALL = "loop_over_call"
 FORM_NEGATIVE_INDEX = "negative_index"
 FORM_SORT_KEY = "sort_key"
+FORM_STARRED = "starred"  # `first, *rest = xs`, `f(*xs)`, `[*xs]`
+FORM_MATCH = "match"
 FORM_OPTIONAL = "optional"
 FORM_TUPLE = "tuple"
 FORM_INSTANCE_FIELD = "instance_field"
@@ -557,6 +559,9 @@ class StaticPythonSubsetValidator:
 
         recognised, rule = self._governing_rule(node, context)
 
+        if node_type.__name__ == "Match" and FORM_MATCH in self.permitted_forms:
+            return result
+
         if rule is not None and rule.skip_in_annotations and context.in_annotation(node):
             # Type syntax, not a runtime construct: this rule has nothing to say.
             return result
@@ -565,6 +570,8 @@ class StaticPythonSubsetValidator:
             if FORM_DELETE_ITEM in self.permitted_forms and isinstance(node, (ast.Delete, ast.Del)):
                 return result  # The backend takes `del c[k]` and refuses the other targets.
             if FORM_GLOBAL in self.permitted_forms and isinstance(node, ast.Global):
+                return result
+            if FORM_STARRED in self.permitted_forms and isinstance(node, ast.Starred):
                 return result
             if FORM_NAMED in self.permitted_forms and isinstance(node, ast.NamedExpr):
                 return result

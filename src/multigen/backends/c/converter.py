@@ -45,6 +45,7 @@ from ..converter_utils import (
 )
 from ..errors import SourceLocation, TypeMappingError, UnsupportedFeatureError
 from ..preferences import BackendPreferences, CPreferences
+from .call_arguments import REQUIRED, SPREAD, Parameters, arranged, rewrite_arguments
 from .chained_comparisons import Once, rewrite_chains
 from .class_members import SETTER, rewrite_members
 from .container_codegen import ContainerCodeGenerator
@@ -64,6 +65,7 @@ from .exception_classes import (
 from .ext.stc.nested_containers import NestedContainerManager
 from .finally_blocks import LEFT, RAISES, Leave, RaiseAgain, finally_number, rewrite_finally
 from .inheritance import CLASS_NAME, DOWN, IS, TEXT, UP, Hierarchy, cast, cast_to, refusal
+from .match_statements import rewrite_matches
 from .module_state import ENUM_PREFIX, GLOBAL_FIELD, MEMBER, PYTHON_MAIN, STATICS, STATICS_CLASS, bound_names
 from .named_expressions import assigned_names, check_named, own_named, typed_as_target
 from .optional_values import (
@@ -83,8 +85,10 @@ from .sequence_forms import rewrite_sequences
 from .string_methods import RESULTS, SAFE_METHODS, CStringMethodConverter, convert_method
 from .tuple_values import (
     FIELD,
+    MATCHES,
     PREFIX as TUPLE_PREFIX,
     REPR,
+    REST,
     UNPACK,
     TupleTypes,
     Unpacking,
@@ -1515,6 +1519,7 @@ class MultiGenPythonToCConverter:
         """Convert Python source code to C code."""
         try:
             tree = ast.parse(source_code)
+            rewritten = rewrite_matches(tree) | rewrite_arguments(tree)
             check_named(tree)
             _refuse_unbound_targets(tree)
             rewrite_chains(tree)
@@ -1541,7 +1546,7 @@ class MultiGenPythonToCConverter:
             tree = normalize_ast(tree)
             unpacking.rewrite(tree)
             reads_backwards.rewrite(tree)
-            if self._optional is None and (unpacking.changed or self._has_tuples(tree)):
+            if self._optional is None and (rewritten or unpacking.changed or self._has_tuples(tree)):
                 self._optional = OptionalValues(self, {}, self._tuples)
             _rename_c_keywords(tree)
             self._hierarchy = Hierarchy(tree)
@@ -1645,7 +1650,7 @@ class MultiGenPythonToCConverter:
         """Record each function's, constructor's and method's parameters, and their defaults, for its calls."""
         for stmt in module.body:
             if isinstance(stmt, ast.FunctionDef):
-                self._signatures[stmt.name] = self._parameters(stmt.args)
+                self._signatures[stmt.name] = Parameters(stmt.args)
             elif isinstance(stmt, ast.ClassDef):
                 base = self._hierarchy.base.get(stmt.name)
                 if base:  # What it does not define itself.
@@ -1662,9 +1667,9 @@ class MultiGenPythonToCConverter:
                     }
                     self._signatures[stmt.name] = list(fields.items())
                 for method in self._extract_methods(stmt):
-                    self._signatures[f"{stmt.name}.{method.name}"] = self._parameters(method.args)[1:]
+                    self._signatures[f"{stmt.name}.{method.name}"] = Parameters(method.args, skip=1)
                     if method.name == "__init__":
-                        self._signatures[stmt.name] = self._parameters(method.args)[1:]
+                        self._signatures[stmt.name] = Parameters(method.args, skip=1)
 
     def _field_default(self, value: ast.expr | None) -> ast.expr | None:
         """Return a dataclass field's default; `field(default_factory=C)` gives the call `C()`."""
@@ -1688,11 +1693,6 @@ class MultiGenPythonToCConverter:
         setattr(made, "fresh", True)  # noqa: B010  # Evaluated for each instance, unlike other defaults.
         return ast.fix_missing_locations(ast.copy_location(made, value))
 
-    @staticmethod
-    def _parameters(args: ast.arguments) -> list[tuple[str, ast.expr | None]]:
-        required = len(args.args) - len(args.defaults)
-        return [(arg.arg, args.defaults[i - required] if i >= required else None) for i, arg in enumerate(args.args)]
-
     def _with_every_argument(self, call: ast.Call) -> ast.Call:
         """Return a call of the module's own function with each argument in its position, defaults included."""
         if isinstance(call.func, ast.Name):
@@ -1701,8 +1701,26 @@ class MultiGenPythonToCConverter:
             signature = self._signatures.get(f"{self._struct_of(call.func.value)}.{call.func.attr}")
         else:
             signature = None
-        if signature is None or (not call.keywords and len(call.args) == len(signature)):
+        if getattr(call, "complete", False):
             return call
+        limited = isinstance(signature, Parameters)
+        if any(isinstance(a, ast.Starred) for a in call.args) or getattr(signature, "collects", False):
+            if signature is None:
+                raise UnsupportedFeatureError(
+                    f"{ast.unparse(call)}: `*` is only supported in calls of the module's functions, classes and methods"
+                )
+            call = self._without_stars(call, signature)
+        if signature is None or (not call.keywords and len(call.args) == len(signature) and not limited):
+            return call
+        if isinstance(signature, Parameters):
+            by_name = next((n for n, _ in signature[: signature.unnamed] if n in {k.arg for k in call.keywords}), None)
+            if by_name is not None:
+                raise UnsupportedFeatureError(f"{ast.unparse(call)}: '{by_name}' is positional-only")
+            if len(call.args) > signature.positional:
+                raise UnsupportedFeatureError(
+                    f"{ast.unparse(call)} gives {len(call.args)} positional arguments; "
+                    f"{ast.unparse(call.func)} takes {signature.positional}"
+                )
         named = {k.arg: k.value for k in call.keywords}
         args = list(call.args)
         for name, default in signature[len(args) :]:
@@ -1723,7 +1741,27 @@ class MultiGenPythonToCConverter:
             raise UnsupportedFeatureError(
                 f"{ast.unparse(call)}: give arguments that have effects in the order of the parameters"
             )
-        return ast.copy_location(ast.Call(call.func, args, []), call)
+        made = ast.copy_location(ast.Call(call.func, args, []), call)
+        setattr(made, "complete", True)  # noqa: B010
+        return made
+
+    def _without_stars(self, call: ast.Call, signature: list[tuple[str, ast.expr | None]]) -> ast.Call:
+        """Replace each `*xs` of a call by the arguments it gives, and collect those of `*args` in a list."""
+        assert self._optional is not None
+        for arg in call.args:
+            if isinstance(arg, ast.Starred) and isinstance(arg.value, ast.NamedExpr):
+                self._declare_named(arg.value)
+        if not isinstance(signature, Parameters):
+            names = [ast.arg(name) for name, _ in signature]
+            defaults = [d if d is not None else ast.Name(REQUIRED, ast.Load()) for _, d in signature]
+            signature = Parameters(ast.arguments([], names, None, [], [], None, defaults))
+        return arranged(
+            call,
+            signature,
+            lambda expr: self._known_type(expr) or "",
+            self._optional.elements_of,
+            lambda: self._generate_temp_var_name("__mgen_each"),
+        )
 
     def _may_be_none(self, expr: ast.expr) -> bool:
         """Report whether an expression whose field or method is used may be None instead of an instance."""
@@ -5130,6 +5168,14 @@ class MultiGenPythonToCConverter:
                 return self._convert_any_all(func_name, expr)
             if func_name in (UNPACK, REPR) or (func_name == "repr" and len(expr.args) == 1 and not expr.keywords):
                 return self._convert_tuple_call(func_name, expr)
+            if func_name == SPREAD:
+                source, wanted, more, read, shown = expr.args
+                size = self._convert_expression(ast.Call(ast.Name("len", ast.Load()), [source], []))
+                flags = f"{ast.unparse(wanted)}, {'true' if more.value else 'false'}"  # type: ignore[attr-defined]
+                check = f'multigen_check_arguments({size}, {flags}, "{shown.value}");'  # type: ignore[attr-defined]
+                return self._after([check], self._convert_expression(read), read)
+            if func_name == MATCHES:  # It stores a value.
+                return f"({{ (void)({self._convert_expression(expr.args[0])}); true; }})"
             if cast_to(expr) or func_name == CLASS_NAME or func_name.startswith(IS):
                 return self._convert_class_helper(func_name, expr)
             if func_name in self._hierarchy.classes and (left := self._hierarchy.abstract_methods(func_name)):
@@ -5255,7 +5301,11 @@ class MultiGenPythonToCConverter:
             return f"({{ {held} {item} = {code}; {self._container_repr(expr.args[0], held, item)}; }})"
         assert isinstance(expr.args[1], ast.Constant)
         if held.startswith("vec_"):
-            return f"multigen_check_unpack((long long){held}_size({_address(code)}), {ast.unparse(expr.args[1])})"
+            size = f"(long long){held}_size({_address(code)})"
+            return f"multigen_check_unpack({size}, {ast.unparse(expr.args[1])}, {'true' if len(expr.args) > 2 else 'false'})"
+        if held == "char*":
+            size = self._convert_expression(ast.Call(ast.Name("len", ast.Load()), [expr.args[0]], []))
+            return f"multigen_check_unpack({size}, {ast.unparse(expr.args[1])}, {'true' if len(expr.args) > 2 else 'false'})"
         if held[:-1] not in self._tuples.elements:
             raise UnsupportedFeatureError(f"{ast.unparse(expr.args[0])} cannot be unpacked: use a tuple or a list")
         if not self._may_be_none(expr.args[0]) or getattr(expr.args[0], "known", False):
@@ -6469,6 +6519,16 @@ class MultiGenPythonToCConverter:
                     return held if kept else f"{to}*"
                 if func_name == UNPACK:
                     return "void"
+                if func_name == SPREAD:
+                    return self._known_type(expr.args[3])
+                if func_name == MATCHES:
+                    return "bool"
+                if func_name == REST:
+                    held = self._known_type(expr.args[0]) or ""
+                    if held[:-1] in self._tuples.elements:
+                        held = list(self.defined_structs[held[:-1]]["attributes"].values())[expr.args[1].value]  # type: ignore[attr-defined]
+                        return self._comprehension_vec_type(held)
+                    return "vec_cstr" if held == "char*" else held if held.startswith("vec_") else None
                 elif func_name == "int":
                     return "int"
                 elif func_name == "float":

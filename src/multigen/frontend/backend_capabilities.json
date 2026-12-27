@@ -67,8 +67,8 @@
         "run": "matches"
       },
       "pattern_matching": {
-        "emit": "refuses",
-        "run": "skipped"
+        "emit": "ok",
+        "run": "matches"
       },
       "tuples": {
         "emit": "ok",

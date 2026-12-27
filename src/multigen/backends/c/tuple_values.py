@@ -25,6 +25,8 @@ from ..errors import SourceLocation, UnsupportedFeatureError
 PREFIX = "mgen_tup_"
 FIELD = "mgen_item_"
 UNPACK, ITEM, REPR = "mgen_unpack", "mgen_item", "mgen_repr"  # Calls the converter translates itself.
+REST = "mgen_rest"  # The list of a starred target, from a value and the number of elements before and after it.
+MATCHES = "mgen_matches"  # A test of `match` that depends on the type of a value.
 _HELPERS = ("equal", "less", "atmost")
 
 
@@ -86,7 +88,7 @@ class TupleTypes:
             shown = f"tuple[{', '.join(map(ast.unparse, self.elements[name]))}]"
             message = re.sub(rf"\b{name}\(", "(", message)
             message = re.sub(rf"\b{name}\b\*?", shown, message)
-        message = re.sub(rf"\b(?:{UNPACK}|{ITEM}|{REPR})\(", "(", message)
+        message = re.sub(rf"\b(?:{UNPACK}|{ITEM}|{REPR}|{REST}|{MATCHES})\(", "(", message)
         return re.sub(rf"\.{FIELD}(\d+)", r"[\1]", message)
 
 
@@ -197,10 +199,14 @@ class Unpacking:
             return made + [s for t in stmt.targets for s in self._assign(ast.Assign([t], _load(held)))]
         if not isinstance(target, (ast.Tuple, ast.List)):
             return [stmt]
-        if any(isinstance(t, ast.Starred) for t in target.elts):
-            raise UnsupportedFeatureError(f"{ast.unparse(stmt)}: a starred target is not supported")
+        at = star_of(target)
         if not isinstance(value, (ast.Tuple, ast.List)):
             return self._take_apart(target, value)
+        if at is not None and len(value.elts) >= len(target.elts) - 1:
+            end = at + 1 + len(value.elts) - len(target.elts)
+            rest: list[ast.expr] = [ast.copy_location(ast.List(value.elts[at:end], ast.Load()), value)]
+            value = ast.Tuple([*value.elts[:at], *rest, *value.elts[end:]], ast.Load())
+            target = ast.Tuple([_unstarred(t) for t in target.elts], ast.Store())
         if len(value.elts) != len(target.elts):
             raise UnsupportedFeatureError(f"{ast.unparse(stmt)} raises ValueError in Python")
         if self._in_turn(target.elts, value.elts):
@@ -232,11 +238,20 @@ class Unpacking:
             name = self._name("whole")
             made.append(ast.Assign([_store(name)], value))
             held = _load(name)
-        made_all: list[ast.stmt] = [*made, ast.Expr(_call(UNPACK, copy.deepcopy(held), ast.Constant(len(target.elts))))]
-        for at, part in enumerate(target.elts):
-            read = ast.Subscript(copy.deepcopy(held), ast.Constant(at), ast.Load())
-            made_all += self._assign(ast.Assign([part], read))
-        return made_all
+        star = star_of(target)
+        size: list[ast.expr] = [ast.Constant(len(target.elts) - (star is not None))]
+        if star is not None:
+            size.append(ast.Constant("at least"))
+        made_all: list[ast.stmt] = [*made, ast.Expr(_call(UNPACK, copy.deepcopy(held), *size))]
+        stores: list[ast.stmt] = []
+        for part, read in zip(target.elts, element_reads(target, held)):
+            if any(isinstance(_unstarred(t), ast.Subscript) for t in target.elts):
+                # A store in a list may change what a later target reads.
+                name = self._name("value")
+                made_all.append(ast.Assign([_store(name)], read))
+                read = _load(name)
+            stores += self._assign(ast.Assign([_unstarred(part)], read))
+        return made_all + stores
 
     def _builtin(self, expr: ast.expr, name: str) -> ast.Call | None:
         return expr if isinstance(expr, ast.Call) and called(expr) == name and name not in self._defined else None
@@ -285,6 +300,8 @@ class Unpacking:
             source, start = enumerate_arguments(call)
             if not isinstance(target, ast.Tuple) or len(target.elts) != 2:
                 raise UnsupportedFeatureError(f"for {ast.unparse(target)} in {ast.unparse(call)}: name both values")
+            if star_of(target) is not None:
+                raise UnsupportedFeatureError(f"for {ast.unparse(target)} in {ast.unparse(call)}: name both values")
             count = self._name("count")
             step: list[ast.stmt] = [
                 ast.Assign([target.elts[0]], _load(count)),
@@ -317,7 +334,7 @@ class Unpacking:
             raise UnsupportedFeatureError(f"{ast.unparse(call)} is not supported: zip() takes two or more iterables")
         if stmt.orelse:
             raise UnsupportedFeatureError(f"a loop over {ast.unparse(call)} with an else clause is not supported")
-        if not isinstance(target, ast.Tuple) or len(target.elts) != len(call.args):
+        if not isinstance(target, ast.Tuple) or len(target.elts) != len(call.args) or star_of(target) is not None:
             raise UnsupportedFeatureError(f"for {ast.unparse(target)} in {ast.unparse(call)}: name every value")
         before: list[ast.stmt] = []
         sources: list[ast.expr] = []
@@ -358,6 +375,31 @@ def enumerate_arguments(call: ast.Call) -> tuple[ast.expr, ast.expr]:
     return call.args[0], given[0] if given else ast.Constant(0)
 
 
+def star_of(target: ast.expr) -> int | None:
+    """Return the position of a target's starred part, if it has one."""
+    parts = target.elts if isinstance(target, (ast.Tuple, ast.List)) else []
+    return next((at for at, part in enumerate(parts) if isinstance(part, ast.Starred)), None)
+
+
+def _unstarred(target: ast.expr) -> ast.expr:
+    return target.value if isinstance(target, ast.Starred) else target
+
+
+def element_reads(target: ast.Tuple | ast.List, whole: ast.expr) -> list[ast.expr]:
+    """Return what each part of a target reads of the value it takes apart."""
+    size, star = len(target.elts), star_of(target)
+    made: list[ast.expr] = []
+    for at in range(size):
+        if at == star:
+            made.append(_call(REST, copy.deepcopy(whole), ast.Constant(at), ast.Constant(size - at - 1)))
+            continue
+        index: ast.expr = ast.Constant(at)
+        if star is not None and at > star:
+            index = ast.UnaryOp(ast.USub(), ast.Constant(size - at))
+        made.append(ast.Subscript(copy.deepcopy(whole), index, ast.Load()))
+    return made
+
+
 class Substitute(ast.NodeTransformer):
     """Replaces names by expressions, except where a nested comprehension binds them."""
 
@@ -390,9 +432,9 @@ def parts_of(target: ast.expr, whole: ast.expr) -> dict[str, ast.expr]:
     """Return what each name of a target reads, given the value it takes apart."""
     if isinstance(target, ast.Name):
         return {target.id: whole}
-    if not isinstance(target, ast.Tuple) or any(isinstance(e, ast.Starred) for e in target.elts):
+    if not isinstance(target, ast.Tuple):
         raise UnsupportedFeatureError(f"the target {ast.unparse(target)} is not supported in a comprehension")
     made: dict[str, ast.expr] = {}
-    for at, part in enumerate(target.elts):
-        made |= parts_of(part, ast.Subscript(copy.deepcopy(whole), ast.Constant(at), ast.Load()))
+    for part, read in zip(target.elts, element_reads(target, whole)):
+        made |= parts_of(_unstarred(part), read)
     return made

@@ -40,7 +40,7 @@ The `c` profile also accepts tuples:
 - Sorting and searching lists of tuples.
 - As dict keys and set elements, if made of `int`, `float`, `bool`, `str` and such tuples.
 
-Slices, `+`, `*`, a variable index, starred targets and `is` are refused. Bind the parts to names instead.
+Slices, `+`, `*`, a variable index and `is` are refused. Bind the parts to names instead.
 
 C uses a list, dict or set where a call or literal makes it: `sorted(xs)[0]`, `f(x).append(1)`,
 `f(x)["k"] += 1`, `["no", "yes"][flag]`. `d.keys()`, `d.values()` and `d.items()` must be read at once,
@@ -119,6 +119,33 @@ These are refused:
 `a < b <= c` works with every operator, and with any operands that the single comparisons accept. Each operand is
 evaluated at most once, left to right, and only while the comparisons hold.
 
+### Starred targets in C
+
+`first, *rest = xs` works for a list, `str`, tuple or literal, nested, in loops and in comprehensions over tuples. `rest`
+is a new list. A starred target takes at least one element of a tuple, and all it takes have one type. It is refused as a
+target of a loop over `enumerate()` or `zip()` itself; `for i, (a, *b) in enumerate(xs)` works.
+
+### Parameters and `*` in C
+
+Functions, methods and constructors take keyword-only parameters, positional-only parameters and `*args: T`. `f(*xs)`,
+`print(*xs, sep=", ")`, `[*xs, 1]` and `{*xs, 1}` work. A list after `*` in a call may fill `*args`, or all the parameters
+that are left if none has a default; a wrong length raises `TypeError`. A tuple may stand anywhere. These are refused:
+
+- `**kwargs` and `f(**d)`.
+- A use of `args` that shows it is a tuple, such as `print(args)` or `return args`. Use `list(args)`.
+- `*` in a tuple, and in calls of builtins other than `print`, such as `max(*xs)`.
+- A tuple in `print(*t)` or `[*t]`, unless it is a variable whose elements have one type.
+
+### `match` in C
+
+`match` accepts every kind of pattern: constants, `Color.RED`, captures, `_`, `|`, `as`, guards, `[a, *rest]`, `(x, y)`,
+`{"key": p}`, `Point(x, y=0)` and `int()`. The subject may be any expression. Inside a case for a class, the subject has
+that class, as after `isinstance`. These are refused:
+
+- A pattern that the type of the subject never matches, such as `case str():` for an `int`, or three parts for a pair.
+- `**rest` in a dict pattern.
+- `list(xs)` and the like with more than one pattern, and classes that the module does not define.
+
 ### Comprehensions in C
 
 A comprehension may have several `for` clauses, each with its own `if`: `[v for row in grid for v in row]`. An inner
@@ -166,7 +193,7 @@ digits only. `s * n` and `[x] * n` work; the elements of a repeated list are nam
 The validator is an allowlist. A construct that no rule classifies is rejected
 rather than passed through, because a backend given an unclassified construct
 may drop it silently. `async def`, `await`, `global` (which the `c` profile accepts), `nonlocal`,
-the walrus operator `:=` (which the `c` profile accepts) and `del` are rejected on these grounds.
+the walrus operator `:=` (which the `c` profile accepts), starred targets (likewise) and `del` are rejected on these grounds.
 
 ## Type annotations versus values
 

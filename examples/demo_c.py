@@ -132,6 +132,24 @@ def control_flow() -> None:
     print("Collatz steps from 27:", steps)
 
 
+def follow(line: str) -> str:
+    match line.split():
+        case ["go", ("north" | "south") as way]:
+            return f"walk {way}"
+        case ["take", first, *rest]:
+            return f"take {first}, then {rest}"
+        case words if len(words) > 3:
+            return "too long"
+        case _:
+            return "what?"
+
+
+def matching() -> None:
+    section("match")
+    for line in ["go north", "take lamp key", "go up and down", "dance"]:
+        print(follow(line))
+
+
 # Containers
 
 
@@ -520,6 +538,8 @@ def shortest(size: int, walls: set[tuple[int, int]]) -> int:
 
 def tuples() -> None:
     section("tuples")
+    smallest, *others = sorted([4, -2, 9])
+    print(smallest, others)
     low, high = span([4, -2, 9])
     low, high = high, low
     print(low, high, span([7]))
@@ -533,6 +553,22 @@ def tuples() -> None:
     links["a"].append(("c", 2))
     print(links, min(links["a"], key=lambda link: link[1]))
     print(shortest(4, {(0, 1), (1, 1), (2, 1)}), shortest(2, {(0, 1), (1, 0)}))
+
+
+def banner(*rows: str, title: str, width: int = 12) -> None:
+    print(title.center(width, "-"))
+    for row in rows:
+        print(row.rjust(width))
+
+
+def arguments() -> None:
+    section("arguments")
+    lines = ["one", "two"]
+    banner("zero", *lines, title="rows")
+    banner(title="none", width=8)
+    ends = span([4, -2, 9])
+    print(*lines, *ends, sep=" | ")
+    print([*lines, "three"])
 
 
 def unnamed_results() -> None:
@@ -617,6 +653,7 @@ def main() -> None:
     text_methods()
     module_variables()
     control_flow()
+    matching()
     containers()
     comprehensions()
     classes()
@@ -625,6 +662,7 @@ def main() -> None:
     enums()
     optional_values()
     tuples()
+    arguments()
     unnamed_results()
     exceptions()
     files()
