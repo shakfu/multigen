@@ -1309,6 +1309,8 @@ class StaticPythonSubsetValidator:
     def _exceptions(self) -> frozenset[str]:
         """The exceptions a program may name."""
         extra = {"NotImplementedError"} if FORM_ABSTRACT_METHOD in self.permitted_forms else set()
+        if FORM_EXCEPTION_CLASS in self.permitted_forms:
+            extra.add("AssertionError")
         if FORM_EXIT in self.permitted_forms:
             extra.add("SystemExit")
         return SUPPORTED_EXCEPTIONS | extra | self._module_exceptions

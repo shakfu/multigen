@@ -35,6 +35,7 @@ typedef enum {
     MGEN_ERROR_ATTRIBUTE = 12,      // AttributeError: a field or method of None
     MGEN_ERROR_NOT_IMPLEMENTED = 13, // NotImplementedError, a RuntimeError
     MGEN_ERROR_EXIT = 14,           // SystemExit, which `except Exception` does not catch
+    MGEN_ERROR_ASSERTION = 15,      // AssertionError
     MGEN_ERROR_USER = 100           // The program's own exception classes start here.
 } multigen_error_t;
 

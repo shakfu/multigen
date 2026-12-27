@@ -14,6 +14,7 @@ from .tuple_values import called
 
 BUILTIN = frozenset(
     {
+        "AssertionError",
         "Exception",
         "ValueError",
         "TypeError",

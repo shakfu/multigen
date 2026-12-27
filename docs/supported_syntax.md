@@ -121,6 +121,11 @@ argument. `finally` blocks run, `except Exception` does not catch it, and `excep
 goes to stderr with status 1. A function may return `NoReturn`. `sys.exit` as a value, `e.code` and a class that inherits
 from `SystemExit` are refused.
 
+### `assert` in C
+
+A failed `assert x, m` raises `AssertionError(m)`. `m` is evaluated only on failure. `except AssertionError` and
+`raise AssertionError(...)` are accepted.
+
 ### `try/finally` in C
 
 `finally` runs after the body, a handler, `return`, `break`, `continue` and an exception. A `return` inside it

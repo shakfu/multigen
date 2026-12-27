@@ -1382,6 +1382,7 @@ class MultiGenPythonToCConverter:
         self.exception_map = {
             EXIT: "MGEN_ERROR_EXIT",
             "Exception": "MGEN_ERROR_GENERIC",
+            "AssertionError": "MGEN_ERROR_ASSERTION",
             "ValueError": "MGEN_ERROR_VALUE",
             "TypeError": "MGEN_ERROR_TYPE",
             "RuntimeError": "MGEN_ERROR_RUNTIME",
@@ -1721,9 +1722,6 @@ class MultiGenPythonToCConverter:
         # First pass: check for string methods to populate includes_needed
         self._detect_string_methods(node)
 
-        # First pass: detect asserts for include generation
-        self.uses_asserts = self._detect_asserts(node)
-
         # First pass: process imports for include generation
         self._detect_imports(node)
 
@@ -1938,20 +1936,6 @@ class MultiGenPythonToCConverter:
                 self.includes_needed.add("#include <string.h>")
                 break
 
-    def _detect_asserts(self, node: ast.AST) -> bool:
-        """Check if module uses assert statements.
-
-        Args:
-            node: AST node to scan
-
-        Returns:
-            True if assert statements are found
-        """
-        for child in ast.walk(node):
-            if isinstance(child, ast.Assert):
-                return True
-        return False
-
     def _detect_imports(self, node: ast.Module) -> None:
         """Pre-scan module to detect imports and add necessary includes.
 
@@ -2114,10 +2098,6 @@ class MultiGenPythonToCConverter:
             "#include <stdbool.h>",
             "#include <stdint.h>",
         ]
-
-        # Add assert.h if asserts are used
-        if hasattr(self, "uses_asserts") and self.uses_asserts:
-            includes.append("#include <assert.h>")
 
         if self.use_runtime:
             includes.extend(
@@ -7225,32 +7205,11 @@ class MultiGenPythonToCConverter:
         return f"{expr};"
 
     def _convert_assert(self, stmt: ast.Assert) -> str:
-        """Convert Python assert statement to C assert() call.
-
-        Args:
-            stmt: Python assert statement node
-
-        Returns:
-            C assert() call as string
-
-        Example:
-            assert x > 0  →  assert(x > 0);
-            assert result == 1, "Test failed"  →  assert(result == 1); /* Test failed */
-        """
-        # Convert the test expression
-        test_expr = self._truth(stmt.test)
-
-        # Handle optional message
-        if stmt.msg:
-            # Convert message to string
-            if isinstance(stmt.msg, ast.Constant) and isinstance(stmt.msg.value, str):
-                msg = stmt.msg.value
-                return f"assert({test_expr}); {_c_comment(msg)}"
-            else:
-                # Complex message expression or non-string - just add assert without comment
-                return f"assert({test_expr});"
-        else:
-            return f"assert({test_expr});"
+        """Convert `assert x, m` as `if not x: raise AssertionError(m)`; C's assert() would lose buffered output."""
+        test = self._truth(stmt.test)
+        error = ast.Call(ast.Name("AssertionError", ast.Load()), [stmt.msg] if stmt.msg else [], [])
+        failed = ast.fix_missing_locations(ast.copy_location(ast.Raise(error, None), stmt))
+        return f"if (!({test})) {{ {self._convert_statement(failed)} }}"
 
     def _convert_try(self, stmt: ast.Try) -> str:
         """Convert Python try/except to C using setjmp/longjmp macros.
@@ -8181,7 +8140,9 @@ class MultiGenPythonToCConverter:
         self.current_function, self.current_function_ast = f"{class_name}_new", init_method
         self._in_constructor = True
         # An exception in __init__ gives up its reference to the instance.
-        may_raise = any(isinstance(n, (ast.Raise, ast.Call, ast.Subscript, ast.BinOp)) for n in ast.walk(init_method))
+        may_raise = any(
+            isinstance(n, (ast.Raise, ast.Assert, ast.Call, ast.Subscript, ast.BinOp)) for n in ast.walk(init_method)
+        )
         owner: list[str] = []
         self._return_object = "return obj;"
         if may_raise:

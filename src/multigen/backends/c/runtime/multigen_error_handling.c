@@ -128,6 +128,8 @@ const char* multigen_error_name(multigen_error_t code) {
             return "AttributeError";
         case MGEN_ERROR_NOT_IMPLEMENTED:
             return "NotImplementedError";
+        case MGEN_ERROR_ASSERTION:
+            return "AssertionError";
         case MGEN_ERROR_EXIT:
             return "SystemExit";
         default:

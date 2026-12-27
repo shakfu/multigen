@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..converter_utils import escape_string_for_c_family
 from ..errors import UnsupportedFeatureError
-from .exception_classes import EXIT
+from .exception_classes import BUILTIN, EXIT
 from .inheritance import UP, cast
 from .module_state import ENUM_PREFIX
 from .tuple_values import (
@@ -621,12 +621,22 @@ class OptionalValues:
             new.exc = copy.copy(stmt.exc)
             new.exc.args = [self._exit_argument(a) for a in stmt.exc.args]
         elif isinstance(stmt, ast.Raise) and stmt.exc is not None:
-            new.exc = self.expression(stmt.exc)
+            new.exc = self.expression(self._message_as_text(stmt.exc))
         elif isinstance(stmt, ast.With):
             new.items = [copy.copy(item) for item in stmt.items]
             for item in new.items:
                 item.context_expr = self.expression(item.context_expr)
         return new  # type: ignore[no-any-return]
+
+    def _message_as_text(self, exc: ast.expr) -> ast.expr:
+        """Make `ValueError(x)` `ValueError(str(x))` unless x is a str; KeyError shows a repr instead."""
+        if not isinstance(exc, ast.Call) or len(exc.args) != 1 or called(exc) not in BUILTIN - {"KeyError"}:
+            return exc
+        if isinstance(exc.args[0], (ast.Constant, ast.JoinedStr)) or self._type(exc.args[0]) == "char*":
+            return exc
+        new = copy.copy(exc)
+        new.args = [ast.copy_location(ast.Call(ast.Name("str", ast.Load()), exc.args, []), exc)]
+        return ast.fix_missing_locations(new)
 
     def _exit_argument(self, expr: ast.expr) -> ast.expr:
         """Rewrite the argument of SystemExit; None ends the program with status 0."""
