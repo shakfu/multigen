@@ -232,6 +232,8 @@ FORM_ABSTRACT_METHOD = "abstract_method"  # @abstractmethod, and NotImplementedE
 FORM_CLASS_MEMBER = "class_member"  # class attributes without an annotation, and @property
 FORM_REPEAT = "repeat"  # `str * int` and `list * int`
 FORM_GLOBAL = "global"  # `global x`
+FORM_NAMED = "named"  # `x := value`
+FORM_NESTED_LOOPS = "nested_loops"  # several `for` clauses in a comprehension
 FORM_ENUM = "enum"  # classes that inherit from Enum
 FORM_EXIT = "exit"  # sys.exit() anywhere, and SystemExit
 FORM_EXCEPTION_CLASS = "exception_class"  # exception classes of the module, and `raise ... from e`
@@ -563,6 +565,8 @@ class StaticPythonSubsetValidator:
             if FORM_DELETE_ITEM in self.permitted_forms and isinstance(node, (ast.Delete, ast.Del)):
                 return result  # The backend takes `del c[k]` and refuses the other targets.
             if FORM_GLOBAL in self.permitted_forms and isinstance(node, ast.Global):
+                return result
+            if FORM_NAMED in self.permitted_forms and isinstance(node, ast.NamedExpr):
                 return result
             if node_type not in STRUCTURAL_AST_NODES:
                 # Unrecognised construct: reject rather than let it reach a
@@ -950,9 +954,10 @@ class StaticPythonSubsetValidator:
             name="Comprehensions",
             tier=SubsetTier.TIER_3_ADVANCED,
             status=FeatureStatus.FULLY_SUPPORTED,
-            description="List, dict, and set comprehensions converted to C loops with STC containers",
+            description="List, dict, and set comprehensions converted to C loops with STC containers. "
+            "The `c` profile accepts several `for` clauses",
             ast_nodes=[ast.ListComp, ast.DictComp, ast.SetComp],
-            # No backend translates a second `for` clause: four refuse, three
+            # Only C translates a second `for` clause: three refuse, three
             # emit code that does not build, and TypeScript fails at runtime.
             validator=self._validate_single_generator,
             constraints=["One `for` clause per comprehension"],
@@ -1080,6 +1085,8 @@ class StaticPythonSubsetValidator:
                 return True
             if isinstance(node.iter, (ast.Tuple, ast.List, ast.ListComp, ast.Constant, ast.JoinedStr)):
                 return FORM_TUPLE in self.permitted_forms
+            if isinstance(node.iter, ast.NamedExpr):
+                return FORM_NAMED in self.permitted_forms
             return isinstance(node.iter, ast.Subscript) and FORM_LOOP_OVER_ELEMENT in self.permitted_forms
         elif isinstance(node, ast.Assert):
             # Assert statements are allowed - they map to C assert()
@@ -1216,7 +1223,7 @@ class StaticPythonSubsetValidator:
 
     def _validate_single_generator(self, node: ast.AST) -> bool:
         """Validate that a comprehension has exactly one `for` clause."""
-        return len(getattr(node, "generators", [])) == 1
+        return len(getattr(node, "generators", [])) == 1 or FORM_NESTED_LOOPS in self.permitted_forms
 
     def _validate_list(self, node: ast.List) -> bool:
         """Validate list constraints."""

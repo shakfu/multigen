@@ -1,9 +1,9 @@
-"""C96: a comprehension with two for clauses is refused."""
+"""C96: a comprehension with two for clauses."""
 
 
 def main() -> int:
     xs: list[int] = [x * y for x in range(3) for y in range(3)]
-    print(len(xs))
+    print(len(xs), xs)
     return 0
 
 

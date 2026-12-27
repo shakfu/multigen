@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from ...frontend.ast_analyzer import is_typevar_call
 from ..errors import UnsupportedFeatureError
 from .inheritance import refusal
+from .named_expressions import always_run, assigned_names
 from .tuple_values import called
 
 STATICS = "mgen_statics"
@@ -198,8 +199,8 @@ class _Names(ast.NodeTransformer):
         return node
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> ast.expr:
-        self._refuse_target(node.target, "`:=`")
-        self.generic_visit(node)
+        node.target = self.visit(node.target)
+        node.value = self.visit(node.value)
         return node
 
     def visit_Delete(self, node: ast.Delete) -> ast.stmt:
@@ -278,8 +279,13 @@ class _Order:
             shown = [e for item in stmt.items for e in (item.context_expr, item.optional_vars) if e is not None]
         for expr in shown:
             if not (isinstance(stmt, ast.AnnAssign) and expr is stmt.annotation):
-                self._follow(expr, ready, set(), expr)
-        bound = ready | {n.id for e in shown for n in ast.walk(e) if isinstance(n, ast.Name) and _is_store(n)}
+                self._follow(expr, ready | assigned_names([expr]), set(), expr)
+        for expr in shown:
+            named = [n.target for n in ast.walk(expr) if isinstance(n, ast.NamedExpr)]
+            surely = {n.target.id for n in always_run(expr)}
+            maybe = {n.id for n in ast.walk(expr) if isinstance(n, ast.Name) and _is_store(n) and n not in named}
+            ready |= surely | maybe
+        bound = ready
         if isinstance(stmt, (ast.Raise, ast.Break, ast.Continue)):
             return None
         if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
@@ -341,6 +347,9 @@ class _Used(_Names):
         pass
 
 
+_EMPTY = {"int": "0", "float": "0.0", "bool": "False", "str": "''", "list": "[]", "dict": "{}"}
+
+
 class _Typed(ast.NodeTransformer):
     """Annotates the first binding of each module variable with the type that its value shows."""
 
@@ -375,6 +384,21 @@ class _Typed(ast.NodeTransformer):
         self._typed.add(name)
         target = ast.Name(name, ast.Store())
         return ast.copy_location(ast.AnnAssign(target, kind, value, 1), node) if kind is not None else node
+
+    def declared(self, stmt: ast.stmt) -> list[ast.stmt]:
+        """Return a declaration of each variable that a `:=` of the statement is the first to bind."""
+        made: list[ast.stmt] = []
+        for node in ast.walk(stmt):
+            if not isinstance(node, ast.NamedExpr) or node.target.id not in self._state - self._typed:
+                continue
+            name, kind = node.target.id, self._literal(node.value)
+            empty = _EMPTY.get(ast.unparse(kind).split("[")[0]) if kind is not None else None
+            if kind is None or empty is None:
+                raise refusal(stmt, f"Annotate the module variable '{name}' before this line, as in {name}: int = 0")
+            self._typed.add(name)
+            value = ast.parse(empty, mode="eval").body
+            made.append(ast.copy_location(ast.AnnAssign(ast.Name(name, ast.Store()), kind, value, 1), stmt))
+        return made
 
     def visit_For(self, node: ast.For) -> ast.stmt:
         self._require(node, [node.target, *_elements(node.target)])
@@ -480,11 +504,14 @@ def rewrite_state(tree: ast.Module) -> list[ast.stmt]:
     typed = _Typed(state, lambda v: literal_type(v, lambda e: _fold_constant(e, known), calls), set())
     rewriter = _Names(state)
     made: list[ast.stmt] = []
-    for i, stmt in enumerate(tree.body):
+    body: list[ast.stmt] = []
+    for stmt in tree.body:
         runs = stmt in others or (id(stmt) in found and found[id(stmt)][0] not in known.keys() | reported)
-        tree.body[i] = rewriter.visit(typed.visit(stmt) if runs else stmt)
+        first = [rewriter.visit(s) for s in typed.declared(stmt)] if runs else []
+        body += [*first, rewriter.visit(typed.visit(stmt) if runs else stmt)]
         if runs:
-            made.append(tree.body[i])
+            made += body[-1 - len(first) :]
+    tree.body = body
     ast.fix_missing_locations(tree)
     return made
 

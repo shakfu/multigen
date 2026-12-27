@@ -20,13 +20,16 @@ import ast
 import copy
 import re
 from collections.abc import Iterable
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any
 
 from ..converter_utils import escape_string_for_c_family
 from ..errors import UnsupportedFeatureError
+from .chained_comparisons import Once
 from .exception_classes import BUILTIN, EXIT
 from .inheritance import UP, cast
 from .module_state import ENUM_PREFIX
+from .named_expressions import assigned_names
 from .tuple_values import (
     FIELD,
     ITEM,
@@ -161,6 +164,8 @@ def readable(message: str, tuples: TupleTypes) -> str:
 
 def _facts(test: ast.expr) -> tuple[set[str], set[str]]:
     """Return the names that are not None if the test is true, and if it is false."""
+    if isinstance(test, ast.NamedExpr):
+        return _facts(test.target)
     if isinstance(test, ast.Name):
         return {test.id}, set()
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
@@ -168,10 +173,13 @@ def _facts(test: ast.expr) -> tuple[set[str], set[str]]:
         return false, true
     if isinstance(test, ast.BoolOp):
         which = 0 if isinstance(test.op, ast.And) else 1
-        shown: set[str] = set().union(*(_facts(value)[which] for value in test.values))
+        shown: set[str] = set()
+        for value in test.values:
+            shown = (shown - assigned_names([value])) | _facts(value)[which]
         return (shown, set()) if which == 0 else (set(), shown)
     if isinstance(test, ast.Compare) and len(test.ops) == 1:
         sides = [test.left, test.comparators[0]]
+        sides = [side.target if isinstance(side, ast.NamedExpr) else side for side in sides]
         names = {side.id for side in sides if isinstance(side, ast.Name)}
         if any(map(is_none, sides)):
             if isinstance(test.ops[0], (ast.IsNot, ast.NotEq)):
@@ -187,12 +195,15 @@ def _mark(node: ast.AST, known: set[str]) -> None:
         if node.id in known and isinstance(node.ctx, ast.Load):
             setattr(node, "known", True)  # noqa: B010
     elif isinstance(node, ast.BoolOp):
+        if isinstance(node, Once):
+            _mark(node.bound, known)
         for value in node.values:
             _mark(value, known)
-            known = known | _facts(value)[0 if isinstance(node.op, ast.And) else 1]
+            known = (known - assigned_names([value])) | _facts(value)[0 if isinstance(node.op, ast.And) else 1]
     elif isinstance(node, ast.IfExp):
         true, false = _facts(node.test)
         _mark(node.test, known)
+        known = known - assigned_names([node.test])
         _mark(node.body, known | true)
         _mark(node.orelse, known | false)
     elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
@@ -221,6 +232,8 @@ def _holds_value(expr: ast.expr | None) -> bool:
         return expr.value is not None
     if isinstance(expr, (ast.Name, ast.Call)):
         return getattr(expr, "known", False)
+    if isinstance(expr, ast.NamedExpr):
+        return _holds_value(expr.value)
     if isinstance(expr, ast.IfExp):
         return _holds_value(expr.body) and _holds_value(expr.orelse)
     if isinstance(expr, ast.BoolOp):
@@ -336,6 +349,7 @@ def mark_known(stmts: list[ast.stmt], known: set[str] | None = None) -> set[str]
     """Mark the reads that cannot be None; return the names known after the block, or None if it never ends."""
     known = set(known or ())
     for stmt in stmts:
+        known -= assigned_names(e for e in ast.iter_child_nodes(stmt) if isinstance(e, ast.expr))
         after = _mark_statement(stmt, known)
         if after is None:
             return None
@@ -817,6 +831,8 @@ class OptionalValues:
     def truth(self, expr: ast.expr) -> ast.expr:
         """Rewrite an expression that is only tested for truth."""
         new: Any = copy.copy(expr)
+        if isinstance(expr, Once):
+            return self._once(expr)
         if isinstance(expr, ast.BoolOp):
             new.values = [self.truth(value) for value in expr.values]
             return new  # type: ignore[no-any-return]
@@ -864,8 +880,12 @@ class OptionalValues:
             if isinstance(expr.op, ast.Not):
                 return self.truth(expr)
             new.operand = self._checked(expr.operand, f"bad operand type for unary {_UNARY[type(expr.op)]}: 'NoneType'")
+        elif isinstance(expr, ast.NamedExpr):
+            return self._named(expr)
         elif isinstance(expr, ast.Compare) and len(expr.ops) == 1:
             return self._compare(expr)
+        elif isinstance(expr, Once):
+            return self._once(expr)
         elif isinstance(expr, ast.BoolOp):
             return self._bool_op(expr)
         elif isinstance(expr, ast.IfExp):
@@ -1215,6 +1235,23 @@ class OptionalValues:
         new.body, new.orelse = self._as_one_class([new.body, new.orelse])
         return new
 
+    def _named(self, expr: ast.NamedExpr) -> ast.expr:
+        new = copy.copy(expr)
+        target: ast.expr = expr.target
+        declared = not isinstance(target, ast.Name) or target.id in self._converter.variable_context
+        new.value = self.fit(expr.value, self._type(target) if declared else "")
+        self._converter._declare_named(new)
+        return new
+
+    def _once(self, expr: Once) -> ast.expr:
+        new = copy.copy(expr)
+        new.bound = self.expression(expr.bound)
+        if kind := self._type(new.bound):
+            self._converter.variable_context[new.name] = kind
+        with self._converter._naming_operands([expr.bound], [ast.Name(new.name, ast.Load())]):
+            new.values = [self.truth(value) for value in expr.values]
+        return new
+
     def _bool_op(self, expr: ast.BoolOp) -> ast.expr:
         values = [self.expression(value) for value in expr.values]
         if not any(is_none(v) or self.is_optional(t := self._type(v)) or self.is_member(t) for v in values):
@@ -1285,13 +1322,14 @@ class OptionalValues:
     def _builtin(self, expr: ast.expr, name: str) -> bool:
         return called(expr) == name and name not in self._converter.function_return_types
 
-    def _taken_apart(self, expr: ast.expr) -> ast.expr:
-        """Give a comprehension over tuples, enumerate() or zip() one plain name, and a counter or partner lists."""
+    def _taken_apart(self, expr: ast.expr, at: int) -> ast.expr:
+        """Give a `for` over tuples, enumerate() or zip() one plain name, and a counter or partner lists."""
         new: Any = copy.copy(expr)
-        generator: Any = copy.copy(new.generators[0])
-        new.generators = [generator, *new.generators[1:]]
+        generator: Any = copy.copy(new.generators[at])
+        later = [copy.copy(g) for g in new.generators[at + 1 :]]
+        new.generators = [*new.generators[:at], generator, *later]
         given: dict[str, ast.expr] = {}
-        generator.unpacked = list(getattr(generator, "unpacked", ()))  # any() and all() come here twice.
+        generator.unpacked = []
 
         def named(target: ast.expr) -> ast.expr:
             if isinstance(target, ast.Name):
@@ -1341,6 +1379,12 @@ class OptionalValues:
         if given:
             replace = Substitute(given)
             generator.ifs = [replace.visit(copy.deepcopy(test)) for test in generator.ifs]
+            for inner in later:
+                inner.iter = replace.visit(copy.deepcopy(inner.iter))
+                # A later `for` may bind a name again.
+                given = {k: v for k, v in given.items() if k not in _stored([inner.target])}
+                replace = Substitute(given)
+                inner.ifs = [replace.visit(copy.deepcopy(test)) for test in inner.ifs]
             for field in ("elt", "key", "value"):
                 if (part := getattr(new, field, None)) is not None:
                     setattr(new, field, replace.visit(copy.deepcopy(part)))
@@ -1357,25 +1401,30 @@ class OptionalValues:
         for part, field in zip(target.elts, self.fields(c_type)):
             self._check_shape(part, field)
 
-    def _comprehension(self, expr: ast.ListComp | ast.SetComp | ast.DictComp, slot: str) -> ast.expr:
-        new: Any = self._taken_apart(expr)
-        expr, generator = new, new.generators[0]
-        new = copy.copy(new)
-        if is_items(generator.iter):
-            generator.iter = copy.copy(generator.iter)
-            generator.iter.func = copy.copy(generator.iter.func)
-            generator.iter.func.value = self._attribute_owner(generator.iter.func)
-        else:
-            generator.iter = self._iterable(generator.iter)
-        types = self._converter._comprehension_types(generator)
-        for name, target in generator.unpacked:
-            self._check_shape(target, types[name])
-        with self._converter._scoped_types(types):
-            generator.ifs = [self.truth(test) for test in generator.ifs]
+    def _comprehension(
+        self, expr: ast.ListComp | ast.SetComp | ast.DictComp, slot: str, tested: bool = False
+    ) -> ast.expr:
+        """Rewrite a comprehension; the elements of a `tested` one are only tested for truth."""
+        new: Any = expr
+        with ExitStack() as scopes:
+            for at in range(len(expr.generators)):
+                new = self._taken_apart(new, at)
+                generator = new.generators[at]
+                if is_items(generator.iter):
+                    generator.iter = copy.copy(generator.iter)
+                    generator.iter.func = copy.copy(generator.iter.func)
+                    generator.iter.func.value = self._attribute_owner(generator.iter.func)
+                else:
+                    generator.iter = self._iterable(generator.iter)
+                types = self._converter._comprehension_types(generator)
+                for name, target in generator.unpacked:
+                    self._check_shape(target, types[name])
+                scopes.enter_context(self._converter._scoped_types(types))
+                generator.ifs = [self.truth(test) for test in generator.ifs]
             if isinstance(expr, ast.DictComp):
-                new.key, new.value = self.expression(expr.key), self.fit(expr.value, slot)
+                new.key, new.value = self.expression(new.key), self.fit(new.value, slot)
             else:
-                new.elt = self.fit(expr.elt, slot)
+                new.elt = self.truth(new.elt) if tested else self.fit(new.elt, slot)
         return new  # type: ignore[no-any-return]
 
     def _call(self, expr: ast.Call) -> ast.expr:
@@ -1414,12 +1463,7 @@ class OptionalValues:
                 new.args = [tested]
                 return tested if called(tested).startswith("mgen_truth_") else new
             if isinstance(source, (ast.ListComp, ast.SetComp)):
-                source = self._taken_apart(source)
-                assert isinstance(source, (ast.ListComp, ast.SetComp))
-                made: Any = self._comprehension(source, "")
-                with converter._scoped_types(converter._comprehension_types(made.generators[0])):
-                    made.elt = self.truth(source.elt)
-                new.args = [made]
+                new.args = [self._comprehension(source, "", tested=True)]
                 return new
         if name == "len" and not own and len(new.args) == 1:
             new.args = [self._checked(new.args[0], "object of type 'NoneType' has no len()")]

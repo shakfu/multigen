@@ -114,6 +114,25 @@ These are refused:
 - A `with` or `:=` that binds a global variable, and a `for` or `a, b = ...` that binds one which has no type yet.
 - A definition or import inside a statement.
 
+### Chained comparisons in C
+
+`a < b <= c` works with every operator, and with any operands that the single comparisons accept. Each operand is
+evaluated at most once, left to right, and only while the comparisons hold.
+
+### Comprehensions in C
+
+A comprehension may have several `for` clauses, each with its own `if`: `[v for row in grid for v in row]`. An inner
+`for` over a set is refused where the result shows the order of the set, as an outer one is.
+
+### `:=` in C
+
+`name := value` works in tests, loops, `and`/`or`, conditional expressions, comprehensions, calls and f-strings. These
+are refused:
+
+- `:=` in a lambda, a default value or the body of a class.
+- `n += (n := 3)`, `d[k] = len(k := "b")` and `xs.append(xs := ys)`, which rebind a name the statement also uses.
+- `x := []` and `x := None`, unless `x` has a type already.
+
 ### `sys.exit` in C
 
 `sys.exit(x)`, `exit(x)`, `quit(x)` and `raise SystemExit(x)` may stand anywhere, with an `int`, `bool`, `str`, `None` or no
@@ -147,7 +166,7 @@ digits only. `s * n` and `[x] * n` work; the elements of a repeated list are nam
 The validator is an allowlist. A construct that no rule classifies is rejected
 rather than passed through, because a backend given an unclassified construct
 may drop it silently. `async def`, `await`, `global` (which the `c` profile accepts), `nonlocal`,
-the walrus operator and `del` are rejected on these grounds.
+the walrus operator `:=` (which the `c` profile accepts) and `del` are rejected on these grounds.
 
 ## Type annotations versus values
 
@@ -195,7 +214,7 @@ reported but not fatal, and **rejected** when it fails validation.
 | Tuples | 2 - structured | NOT_SUPPORTED | rejected | rejected | Tuple values are not translatable; tuples in type annotations are |
 | Union Types | 2 - structured | EXPERIMENTAL | warned | rejected | Union types as tagged unions |
 | Yield From | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | yield from for extending accumulator with iterable (eager collection). Function calls, range(), and variables only; No .send() or .throw() |
-| Comprehensions | 3 - advanced | FULLY_SUPPORTED | accepted | accepted | List, dict, and set comprehensions converted to C loops with STC containers. One `for` clause per comprehension |
+| Comprehensions | 3 - advanced | FULLY_SUPPORTED | accepted | accepted | List, dict, and set comprehensions converted to C loops with STC containers. The `c` profile accepts several `for` clauses. One `for` clause per comprehension |
 | Generic Types | 3 - advanced | PARTIALLY_SUPPORTED | accepted | accepted | Generic types via monomorphization (not supported by the LLVM backend) |
 | Pattern Matching | 3 - advanced | PLANNED | rejected | rejected | Python 3.10+ match statements |
 | Duck Typing | 4 - unsupported | NOT_SUPPORTED | rejected | rejected | Duck typing requires runtime type checks |

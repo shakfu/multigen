@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ast
 import copy
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
 from ..errors import SourceLocation, UnsupportedFeatureError
 from .tuple_values import called
@@ -363,6 +363,7 @@ def _tested(test: ast.expr) -> tuple[str, str] | None:
     value = test.args[0]
     while isinstance(value, ast.Call) and cast_to(value):  # An earlier test has converted it.
         value = value.args[0]
+    value = value.target if isinstance(value, ast.NamedExpr) else value
     return (value.id, called(test)[len(IS) :]) if isinstance(value, ast.Name) else None
 
 
@@ -371,7 +372,11 @@ def _shown_by(test: ast.expr, holds: bool = True) -> dict[str, str]:
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
         return _shown_by(test.operand, not holds)
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And if holds else ast.Or):
-        return {k: v for value in test.values for k, v in _shown_by(value, holds).items()}
+        shown: dict[str, str] = {}
+        for value in test.values:
+            again = set(_bound_names([value]))
+            shown = {k: v for k, v in shown.items() if k not in again} | _shown_by(value, holds)
+        return shown
     found = _tested(test) if holds else None
     return dict([found]) if found else {}
 
@@ -400,7 +405,8 @@ class _Narrowing(ast.NodeTransformer):
         self.generic_visit(node)
         holds = isinstance(node.op, ast.And)
         for at, value in enumerate(node.values[:-1]):
-            if shown := _shown_by(value, holds):
+            bound = set(_bound_names(node.values[at + 1 :]))
+            if shown := {name: c for name, c in _shown_by(value, holds).items() if name not in bound}:
                 rest = _Converted(shown)
                 node.values[at + 1 :] = [rest.visit(v) for v in node.values[at + 1 :]]
         return node
@@ -456,7 +462,7 @@ class _Narrowing(ast.NodeTransformer):
                 block[at + 1 :] = rest
 
 
-def _bound_names(nodes: list[ast.stmt]) -> Iterator[str]:
+def _bound_names(nodes: Sequence[ast.AST]) -> Iterator[str]:
     for node in (n for top in nodes for n in ast.walk(top)):
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             yield node.id

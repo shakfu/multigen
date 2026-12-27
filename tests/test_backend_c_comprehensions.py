@@ -87,14 +87,15 @@ def test_complex_expr() -> list:
         assert "multigen_add_int(multigen_mul_int(x, x), 1)" in c_code
         assert "if ((x > 1))" in c_code
 
-    def test_list_comprehension_multiple_generators_error(self):
-        """Test that multiple generators raise appropriate error."""
+    def test_list_comprehension_multiple_generators(self):
+        """A second `for` clause is a loop inside the first."""
         python_code = """
-def test_multiple_generators() -> list:
+def test_multiple_generators() -> list[int]:
     return [x + y for x in range(3) for y in range(2)]
 """
-        with pytest.raises(UnsupportedFeatureError, match="Multiple generators"):
-            self.converter.convert_code(python_code)
+        c_code = self.converter.convert_code(python_code)
+        outer = c_code.index("for (long long x = 0; x < 3; x += 1)")
+        assert outer < c_code.index("for (long long y = 0; y < 2; y += 1)") < c_code.index("vec_int_push(")
 
     def test_list_comprehension_tuple_target_length(self):
         """A target with more names than the tuples have elements raises ValueError in Python, so it is refused."""
@@ -178,14 +179,17 @@ def test_dict_string_keys() -> dict:
         assert "map_" in c_code
         assert "for (long long x = 0; x < 3; x += 1)" in c_code
 
-    def test_dict_comprehension_multiple_generators_error(self):
-        """Test that multiple generators raise appropriate error."""
+    def test_dict_comprehension_multiple_generators(self):
+        """A second `for` clause is a loop inside the first."""
         python_code = """
 def test_multiple_generators() -> dict[int, int]:
     return {x + y: x * y for x in range(2) for y in range(3)}
 """
-        with pytest.raises(UnsupportedFeatureError, match="Multiple generators"):
-            self.converter.convert_code(python_code)
+        c_code = self.converter.convert_code(python_code)
+        outer = c_code.index("for (long long x = 0; x < 2; x += 1)")
+        assert (
+            outer < c_code.index("for (long long y = 0; y < 3; y += 1)") < c_code.index("map_int_int_insert_or_assign(")
+        )
 
 
 class TestDictItemsUnpacking:

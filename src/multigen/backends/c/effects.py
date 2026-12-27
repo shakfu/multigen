@@ -89,7 +89,10 @@ class EffectAnalysis:
 
     def in_expression(self, expr: ast.expr, is_str: Callable[[ast.expr], bool]) -> bool:
         """Report whether evaluating expr may have effects; `is_str` tells whether an expression is a str."""
-        return any(self._call_has_effects(n, is_str) for n in ast.walk(expr) if isinstance(n, ast.Call))
+        return any(
+            isinstance(n, ast.NamedExpr) or (isinstance(n, ast.Call) and self._call_has_effects(n, is_str))
+            for n in ast.walk(expr)
+        )
 
     def of_call(self, call: ast.Call, is_str: Callable[[ast.expr], bool]) -> bool:
         """As in_expression, for a call without its operands."""

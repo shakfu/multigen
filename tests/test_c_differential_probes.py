@@ -24,9 +24,12 @@ FIXTURES = Path(__file__).parent / "fixtures" / "differential_c"
 REFUSED: dict[str, str] = {
     "c53_bool_in_container": "3 > 2 is a bool where an int is declared",
     "c75_or_mixed_types": "n or 2.5 may yield double or int",
+    "c427_named_rebinds_operand": "`:=` binds 'n', which the same statement uses",
+    "c431_comprehension_reads_later_loop": "reads 'y' before its `for` binds it",
+    "c432_comprehension_inner_set_order": "may depend on the order of a set",
+    "c428_named_in_lambda": "`:=` in a lambda is not supported",
     "c94_typevar": "TypeVar 'T' is not supported",
     "c95_typevar_annotated": "TypeVar 'T' is not supported",
-    "c96_comprehension_two_fors": "Validation failed for Comprehensions",
     "c97_with_without_as": "Context manager requires 'as' variable binding",
     "c98_with_two_managers": "Multiple context managers in single 'with' not supported",
     "c99_fstring_conversion_flag": "F-string conversion flags (!r, !s, !a) are not yet supported",

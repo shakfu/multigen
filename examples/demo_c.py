@@ -38,6 +38,9 @@ def numbers() -> None:
     print("64-bit ints:", 2**62, 1 << 40, 0xFF & ~0x0F)
     print("float repr:", 0.1 + 0.2, 1e16, 10 / 4)
     print("math:", math.sqrt(2.0), math.floor(-2.5), math.gcd(84, 36))
+    print("assignment in an expression:", (n := fibonacci(6)) * 2, n)
+    print("two loops in a comprehension:", [(a, b) for a in range(3) for b in range(a)])
+    print("chained comparisons:", 0 < fibonacci(5) < 10, 1 <= LIMIT <= 5)
     print("builtins:", abs(-3), min(4, 2, 8), max(1.5, 2.5), round(2.5), ord("A"), chr(233))
 
 
