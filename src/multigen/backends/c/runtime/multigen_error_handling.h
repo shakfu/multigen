@@ -31,7 +31,11 @@ typedef enum {
     MGEN_ERROR_FILE_NOT_FOUND = 8, // FileNotFoundError
     MGEN_ERROR_PERMISSION = 9,      // PermissionError
     MGEN_ERROR_RUNTIME = 10,        // RuntimeError
-    MGEN_ERROR_ZERO_DIVISION = 11   // ZeroDivisionError
+    MGEN_ERROR_ZERO_DIVISION = 11,  // ZeroDivisionError
+    MGEN_ERROR_ATTRIBUTE = 12,      // AttributeError: a field or method of None
+    MGEN_ERROR_NOT_IMPLEMENTED = 13, // NotImplementedError, a RuntimeError
+    MGEN_ERROR_EXIT = 14,           // SystemExit, which `except Exception` does not catch
+    MGEN_ERROR_USER = 100           // The program's own exception classes start here.
 } multigen_error_t;
 
 // Error context structure
@@ -241,6 +245,32 @@ void mgen_throw(multigen_error_t type, const char* message);
  */
 void mgen_raise(multigen_error_t type, const char* message);
 
+// Names of the program's exception classes, in the order of their codes.
+extern const char* const* mgen_user_exceptions;
+
+/**
+ * Throw an exception of a class of the program that has fields.
+ */
+void mgen_raise_object(multigen_error_t type, const char* message, void* object);
+
+/* The object of the exception being handled, as a new reference. */
+void* mgen_caught_object(void);
+
+/**
+ * Raise the AttributeError of reading a field or method of None.
+ */
+void mgen_raise_none(const char* attribute);
+
+/**
+ * Raise SystemExit for an int or bool. Uncaught, it ends the program with that status.
+ */
+_Noreturn void mgen_exit_status(long long status, int is_bool);
+
+/**
+ * Raise SystemExit for a str, shown on stderr if uncaught, with status 1. No value and None give status 0, not shown.
+ */
+_Noreturn void mgen_exit_text(const char* text, int status);
+
 /**
  * Get current exception type (for catch blocks)
  */
@@ -259,8 +289,9 @@ void mgen_rethrow(void);
 /* The exception a handler caught. A nested handler replaces the current one, so each handler keeps a copy. */
 typedef struct {
     multigen_error_t type;
-    int exact;  // The message is CPython's.
+    int exact;  // The message is CPython's. For SystemExit, 1 + the status, or MGEN_EXIT_SHOWN.
     char* message;
+    void* object;  // The instance, for a class of the program that has fields.
 } mgen_caught_t;
 
 mgen_caught_t mgen_catch_current(void);

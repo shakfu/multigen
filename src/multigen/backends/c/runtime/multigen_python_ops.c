@@ -317,6 +317,10 @@ void multigen_missing_str(const char* key) {
     mgen_raise(MGEN_KEY_ERROR, mgen_temps.items[mgen_temps.count - 1].memory);
 }
 
+void multigen_missing_text(const char* repr) {
+    mgen_raise(MGEN_KEY_ERROR, repr);
+}
+
 void multigen_stable_sort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*),
                           bool reverse) {
     if (count < 2) return;
@@ -359,6 +363,20 @@ void multigen_sort_by_key(void* base, size_t count, size_t size, const void* key
     multigen_stable_sort(records, count, stride, compare, reverse);
     for (size_t i = 0; i < count; i++) memcpy((char*)base + i * size, records + i * stride + at, size);
     free(records);
+}
+
+multigen_key_column_t multigen_key_columns[MULTIGEN_KEY_COLUMNS];
+size_t multigen_key_column_count;
+
+int multigen_compare_rows(const void* a, const void* b) {
+    size_t left = (size_t)*(const long long*)a, right = (size_t)*(const long long*)b;
+    for (size_t i = 0; i < multigen_key_column_count; i++) {
+        const multigen_key_column_t* column = &multigen_key_columns[i];
+        const char* data = column->data;
+        int order = column->compare(data + left * column->size, data + right * column->size);
+        if (order != 0) return order;
+    }
+    return 0;
 }
 
 size_t multigen_best_key(const void* keys, size_t count, size_t size, int (*compare)(const void*, const void*),
@@ -816,4 +834,17 @@ void print_float(double value) {
 
 void print_string(const char* str) {
     printf("%s\n", str ? str : "");
+}
+
+void multigen_check_unpack(long long size, long long wanted) {
+    char message[96];
+    if (size < wanted) {
+        snprintf(message, sizeof message, "not enough values to unpack (expected %lld, got %lld)", wanted, size);
+        mgen_raise(MGEN_ERROR_VALUE, message);
+    }
+    if (size > wanted) {
+        // Python 3.14 adds the number it got.
+        snprintf(message, sizeof message, "too many values to unpack (expected %lld)", wanted);
+        mgen_throw(MGEN_ERROR_VALUE, message);
+    }
 }

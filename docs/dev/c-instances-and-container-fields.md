@@ -139,7 +139,7 @@ string leak work, so one ownership scheme covers all three.
 
 ## Out of scope here
 
-- Inheritance, refused separately.
+- Inheritance, added later: see `inheritance.py`.
 - Printing an instance. Python prints `<__main__.P object at 0x...>`, an address, so this
   stays refused. A dataclass repr is deterministic and can follow stage 3.
 - `sort()` of a list of instances, which needs `key=`.

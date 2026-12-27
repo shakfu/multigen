@@ -22,7 +22,7 @@ from .ast_analyzer import ASTAnalyzer
 from .diagnostics import Diagnostic, DiagnosticSeverity, RuleId, SourceSpan, diagnostics_to_json
 from .python_constraints import PythonConstraintChecker, PythonConstraintViolation
 from .static_profile import DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_PROFILE, StaticProfile
-from .subset_validator import StaticPythonSubsetValidator, SubsetTier, ValidationResult
+from .subset_validator import FORM_CLASS_MEMBER, FORM_REPEAT, StaticPythonSubsetValidator, SubsetTier, ValidationResult
 from .type_inference import TypeInferenceEngine
 
 __all__ = ["DEFAULT_CONFIDENCE_THRESHOLD", "StaticValidationReport", "StaticValidator"]
@@ -221,7 +221,7 @@ class StaticValidator:
     def _analyzer_diagnostics(self, source_code: str) -> list[Diagnostic]:
         """Findings from the AST analyzer; only its errors carry lines."""
         # A fresh analyzer per call: it accumulates state across analyses.
-        result = ASTAnalyzer().analyze(source_code)
+        result = ASTAnalyzer(FORM_CLASS_MEMBER in self.profile.permitted_forms).analyze(source_code)
         diagnostics = [
             Diagnostic(
                 rule_id=RuleId.ANALYSIS_ERROR,
@@ -243,7 +243,9 @@ class StaticValidator:
 
     def _constraint_diagnostics(self, source_code: str) -> list[Diagnostic]:
         """Findings from the universal constraint checker."""
-        violations: list[PythonConstraintViolation] = PythonConstraintChecker().check_code(source_code)
+        violations: list[PythonConstraintViolation] = PythonConstraintChecker(
+            repeats=FORM_REPEAT in self.profile.permitted_forms
+        ).check_code(source_code)
         return [
             Diagnostic(
                 # The checker's own codes are stable; namespace them so they

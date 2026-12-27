@@ -7,8 +7,11 @@ be deterministic: tests/test_c_differential_probes.py compares it with CPython's
 
 import math
 import os
-from dataclasses import dataclass
-from typing import NamedTuple
+import sys
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from enum import Enum, IntEnum, StrEnum, auto
+from typing import NamedTuple, NoReturn
 
 VERSION: str = "C backend"
 LIMIT: int = 10 * 3 + 2
@@ -51,6 +54,54 @@ def strings() -> None:
     print(", ".join("one two three".split()))
     ratio: float = 0.256
     print(f"[{word:>16}] [{LIMIT:05d}] [{LIMIT:x}] [{ratio:.1%}] [{ratio:8.2f}]")
+
+
+# Text
+
+
+def table(rows: list[tuple[str, float]]) -> None:
+    width = max(len(name) for name, _ in rows)
+    print("-" * (width + 8))
+    for name, value in rows:
+        print(name.title().ljust(width) + "|" + str(value).rjust(7))
+
+
+def text_methods() -> None:
+    section("text")
+    rows: list[tuple[str, float]] = []
+    for line in "apples = 1.5\npears = 20\n# note\nfigs = many".splitlines():
+        name, found, value = line.partition(" = ")
+        try:
+            if found:
+                rows.append((name, float(value)))
+        except ValueError as e:
+            print(e)
+    table(rows)
+    print("42".zfill(5), "ab1".isalnum(), "x=1=2".rsplit("=", 1), "".join(c for c in "a1b2" if c.isdigit()))
+
+
+# Module variables
+
+calls: int = 0
+PRIMES = [2, 3, 5]
+cache: dict[int, int] = {}
+powers: dict[str, int] = {}
+for exponent in range(4):
+    powers[f"2^{exponent}"] = 2**exponent
+
+
+def cached_square(n: int) -> int:
+    global calls
+    calls += 1
+    if n not in cache:
+        cache[n] = n * n
+    return cache[n]
+
+
+def module_variables() -> None:
+    section("module variables")
+    print(cached_square(12), cached_square(12), calls, cache, PRIMES)
+    print(powers)
 
 
 # Control flow
@@ -115,6 +166,7 @@ def containers() -> None:
     queue.sort(key=lambda w: w[-1])
     print(queue, sorted(queue, key=len), sorted(set("queue")), list(range(4)), "ship" in {"ship", "boat"})
     print(max(queue, key=len), min(queue, key=lambda w: w[1]), max(counts, key=counts.get))
+    print("by count, then name:", sorted(counts, key=lambda w: (-counts[w], w)))
     del counts["and"]
     print(counts.pop("the"), counts.pop("dog", 0), counts.setdefault("cow", 1), counts)
     prime: list[bool] = [n > 1 for n in range(12)]
@@ -161,6 +213,14 @@ class Point:
         return abs(self.x) + abs(self.y)
 
 
+@dataclass
+class Shape:
+    name: str
+    center: Point
+    tags: list[str] = field(default_factory=list)
+    inside: "Shape | None" = None
+
+
 class Size(NamedTuple):
     width: int
     height: int
@@ -169,7 +229,7 @@ class Size(NamedTuple):
 class Node:
     def __init__(self, name: str) -> None:
         self.name: str = name
-        self.parent: Node = self
+        self.parent: Node | None = None
         self.children: list[Node] = []
 
     def add(self, child: "Node") -> "Node":
@@ -178,9 +238,15 @@ class Node:
         return child
 
     def show(self, indent: str) -> None:
-        print(indent + self.name)
+        above: str = f" (in {self.parent.name})" if self.parent is not None else ""
+        print(indent + self.name + above)
         for child in self.children:
             child.show(indent + "  ")
+
+
+def describe(shape: Shape, prefix: str = "", loud: bool = False) -> str:
+    name: str = shape.name.upper() if loud else shape.name
+    return f"{prefix}{name} at {shape.center.x},{shape.center.y} {len(shape.tags)}"
 
 
 def classes() -> None:
@@ -189,6 +255,10 @@ def classes() -> None:
     q: Point = p
     q.x = 5
     print("shared instance:", p.x, p.norm1(), p == Point(5, -4))
+    box: Shape = Shape("box", center=q)
+    dot: Shape = Shape("dot", Point(0, 0), inside=box)
+    dot.tags.append("small")
+    print(describe(box), describe(dot, loud=True, prefix="> "), dot.inside is box, box.inside is None)
     size: Size = Size(640, 480)
     print("named tuple:", size.width * size.height)
     root: Node = Node("root")
@@ -198,7 +268,11 @@ def classes() -> None:
     for i in range(5000):  # Parent and child refer to each other; the program frees such cycles as it runs.
         root = Node("root " + str(i))
         root.add(Node("leaf"))
-    print("parent of the last leaf:", root.children[0].parent.name)
+    print("the last root has no parent:", root.parent is None)
+    try:
+        print(root.parent.name)
+    except Exception as e:
+        print("caught:", e)
     points: list[Point] = [Point(i, i * i) for i in range(4)]
     for point in points:
         point.y += 1
@@ -207,7 +281,181 @@ def classes() -> None:
     print("instances in containers:", [point.y for point in points], by_name["last"].y)
 
 
+# Inheritance
+
+
+class Expr(ABC):
+    @abstractmethod
+    def value(self, env: dict[str, int]) -> int: ...
+
+    def __str__(self) -> str:
+        return "?"
+
+
+class Number(Expr):
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def value(self, env: dict[str, int]) -> int:
+        return self.n
+
+    def __str__(self) -> str:
+        return str(self.n)
+
+
+class Name(Expr):
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def value(self, env: dict[str, int]) -> int:
+        return env[self.name]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Sum(Expr):
+    def __init__(self, left: Expr, right: Expr) -> None:
+        self.left = left
+        self.right = right
+
+    def value(self, env: dict[str, int]) -> int:
+        return self.left.value(env) + self.right.value(env)
+
+    def __str__(self) -> str:
+        return f"({self.left} + {self.right})"
+
+
+class Doubled(Sum):
+    def __init__(self, left: Expr, right: Expr) -> None:
+        super().__init__(left, right)
+        self.uses = 0
+
+    def value(self, env: dict[str, int]) -> int:
+        self.uses += 1
+        return 2 * super().value(env)
+
+
+def inheritance() -> None:
+    section("inheritance")
+    doubled = Doubled(Name("x"), Number(1))
+    exprs: list[Expr] = [Number(7), Sum(Number(1), Name("x")), Sum(doubled, doubled)]
+    for expr in exprs:
+        kind = type(expr).__name__
+        if isinstance(expr, Sum):
+            kind += " starting with " + str(expr.left)
+        print(expr, "=", expr.value({"x": 4}), kind)
+    print("doubled ran", doubled.uses, "times;", isinstance(doubled, Sum), isinstance(exprs[0], Sum))
+    try:
+        exprs[1].value({})
+    except KeyError as e:
+        print("caught: no value for", e)
+
+
+# Class members and exception classes
+
+
+class AccountError(Exception):
+    pass
+
+
+class Overdrawn(AccountError):
+    def __init__(self, missing: int) -> None:
+        super().__init__(f"{missing} short")
+        self.missing = missing
+
+
+class Account:
+    currency = "EUR"
+    opened: int = 0
+    by_owner: "dict[str, Account]" = {}
+
+    def __init__(self, owner: str, balance: int = 0) -> None:
+        self.owner = owner
+        self._balance = balance
+        Account.opened += 1
+        Account.by_owner[owner] = self
+
+    @property
+    def balance(self) -> int:
+        return self._balance
+
+    @balance.setter
+    def balance(self, amount: int) -> None:
+        if amount < 0:
+            raise Overdrawn(-amount)
+        self._balance = amount
+
+    @classmethod
+    def parse(cls, text: str) -> "Account":
+        owner, balance = text.split("=")
+        return cls(owner, int(balance))
+
+    @staticmethod
+    def shown(amount: int) -> str:
+        return f"{amount} {Account.currency}"
+
+
+def class_members() -> None:
+    section("class members and exception classes")
+    ann = Account.parse("ann=10")
+    ann.balance += 5
+    Account("bob")
+    print(Account.shown(ann.balance), Account.opened, sorted(Account.by_owner), Account.by_owner["ann"] is ann)
+    try:
+        ann.balance -= 40
+    except Overdrawn as e:
+        print("caught:", e, e.missing, ann.balance)
+    try:
+        raise Overdrawn(1)
+    except AccountError as e:
+        print("caught through its base:", e)
+
+
 # Exceptions and files
+
+
+class Light(Enum):
+    RED = auto()
+    GREEN = auto()
+    AMBER = auto()
+
+    def after(self) -> "Light":
+        lights = list(Light)
+        return lights[(lights.index(self) + 1) % len(lights)]
+
+
+class Level(IntEnum):
+    LOW = 1
+    HIGH = 10
+
+
+class Unit(StrEnum):
+    METER = "m"
+    SECOND = "s"
+
+
+class Setting:
+    def __init__(self, text: str, light: Light = Light.RED) -> None:
+        self.light = light
+        try:
+            self.level = int(text)
+        except ValueError:
+            self.level = 0
+            self.light = Light.AMBER
+
+
+def enums() -> None:
+    section("enums")
+    seen: dict[Light, int] = {}
+    light = Light.GREEN
+    for _ in range(4):
+        seen[light] = seen.get(light, 0) + 1
+        light = light.after()
+    print(light, light.value, Light["AMBER"].name, Light(1) is Light.RED, seen)
+    print(Setting("7").light, Setting("high").light)
+    levels = [Level.HIGH, Level.LOW]
+    print(sorted(levels), sum(levels), Level.LOW + 1, Level.LOW < 5, f"{Level.HIGH} {'/'.join(Unit)}")
 
 
 def parse(text: str) -> int:
@@ -218,6 +466,97 @@ def parse(text: str) -> int:
         return -1
     else:
         return value
+
+
+def find(items: list[int], wanted: int) -> int | None:
+    for i in range(len(items)):
+        if items[i] == wanted:
+            return i
+    return None
+
+
+def average(items: list[float] | None = None) -> float | None:
+    if not items:
+        return None
+    return sum(items) / len(items)
+
+
+def optional_values() -> None:
+    section("values that may be None")
+    at = find([4, 5, 6], 6)
+    print(at, find([4, 5, 6], 7), at + 1 if at is not None else -1)
+    print(average(), average([1.0, 2.5]), average([]) or 0.5)
+    readings: list[int | None] = [3, None, 5]
+    print(readings, [r for r in readings if r is not None])
+    ages: dict[str, int] = {"ann": 31}
+    print(ages.get("ann"), ages.get("bob"))
+    try:
+        missing: int | None = ages.get("bob")
+        print(missing + 1)
+    except TypeError as e:
+        print("caught:", e)
+
+
+def span(xs: list[int]) -> tuple[int, int]:
+    return min(xs), max(xs)
+
+
+def shortest(size: int, walls: set[tuple[int, int]]) -> int:
+    dist: dict[tuple[int, int], int] = {(0, 0): 0}
+    queue: list[tuple[int, int]] = [(0, 0)]
+    while queue:
+        r, c = queue.pop(0)
+        for dr, dc in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+            at = (r + dr, c + dc)
+            inside = 0 <= at[0] and at[0] < size and 0 <= at[1] and at[1] < size
+            if inside and at not in walls and at not in dist:
+                dist[at] = dist[(r, c)] + 1
+                queue.append(at)
+    return dist.get((size - 1, size - 1), -1)
+
+
+def tuples() -> None:
+    section("tuples")
+    low, high = span([4, -2, 9])
+    low, high = high, low
+    print(low, high, span([7]))
+    names = ["ann", "bob", "cy"]
+    for i, name in enumerate(names, start=1):
+        print(i, name)
+    ages = {name: age for name, age in zip(names, [41, 27, 41])}
+    for name, age in sorted(ages.items(), key=lambda pair: (-pair[1], pair[0])):
+        print(name, age)
+    links: dict[str, list[tuple[str, int]]] = {"a": [("b", 5)]}
+    links["a"].append(("c", 2))
+    print(links, min(links["a"], key=lambda link: link[1]))
+    print(shortest(4, {(0, 1), (1, 1), (2, 1)}), shortest(2, {(0, 1), (1, 0)}))
+
+
+def unnamed_results() -> None:
+    section("results used without a name")
+    words = ["pear", "fig", "apple"]
+    print(sorted(words)[0], sorted(words, key=len)[-1].upper(), "a b c".split()[1:])
+    print(span([4, -2, 9])[1], ["even", "odd"][len(words) % 2], words[1:].index("apple"))
+    totals: dict[str, list[int]] = {"a": [1]}
+    list_for(totals, "a").append(2)
+    list_for(totals, "b")[0] += 5
+    print(totals, list_for(totals, "a")[-1])
+
+    section("sets, copies and reversed()")
+    primes, odds = {2, 3, 5, 7}, {1, 3, 5, 7, 9}
+    print(sorted(primes & odds), sorted(primes ^ odds), {3, 5} < primes, primes.isdisjoint([4, 6]))
+    primes |= {11}
+    primes -= {2}
+    print(sorted(primes.union(range(3))), min(words), max(words))
+    backup = words.copy()
+    for word in reversed(words):
+        if len(word) == 4:
+            words.remove(word)
+    print(words, backup, "".join(reversed("stressed")), list(reversed(range(1, 10, 3))))
+
+
+def list_for(totals: dict[str, list[int]], key: str) -> list[int]:
+    return totals.setdefault(key, [0])
 
 
 def exceptions() -> None:
@@ -232,6 +571,29 @@ def exceptions() -> None:
         raise RuntimeError("stop")
     except RuntimeError as e:
         print(f"raised and caught: {e}")
+    print(attempt(0), attempt(1))
+    try:
+        stop("no more input")
+    except SystemExit as e:
+        print("exit stopped:", e)
+
+
+def stop(reason: str) -> NoReturn:
+    try:
+        sys.exit(reason)
+    finally:
+        print("cleanup before exit")
+
+
+def attempt(n: int) -> str:
+    try:
+        if n == 0:
+            raise ValueError("zero")
+        return "returned"
+    except ValueError as e:
+        return f"handled {e}"
+    finally:
+        print("cleanup", n)
 
 
 def files() -> None:
@@ -249,10 +611,18 @@ def main() -> None:
     print("multigen demo:", VERSION)
     numbers()
     strings()
+    text_methods()
+    module_variables()
     control_flow()
     containers()
     comprehensions()
     classes()
+    inheritance()
+    class_members()
+    enums()
+    optional_values()
+    tuples()
+    unnamed_results()
     exceptions()
     files()
 

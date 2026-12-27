@@ -22,8 +22,8 @@ def convert(code: str) -> str:
             "Field 'd' of 'A' holds a container; annotate its type, as in self.d: list",
         ),
         (
-            "class A:\n    def __init__(self) -> None:\n        self.n = 1\n\nclass B(A):\n    pass\n",
-            "'B' inherits from 'A'; inheritance is not supported",
+            "class A:\n    def __init__(self) -> None:\n        self.n = 1\n\nclass M:\n    pass\n\nclass B(A, M):\n    pass\n",
+            "'B' has the bases A, M; only one base class is supported",
         ),
         (
             "from typing import NamedTuple\n\nclass A(NamedTuple):\n    n: int\n\n"

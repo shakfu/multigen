@@ -1,6 +1,6 @@
 """Generate the C runtime's Unicode tables from the running CPython.
 
-The C backend's str.upper(), str.lower() and repr() must match CPython's, so the
+The C backend's str methods and repr() must match CPython's, so the
 tables are taken from CPython itself rather than from the Unicode data files:
 
 - Full case mappings: chr(c).upper() and chr(c).lower(), which may expand
@@ -10,12 +10,16 @@ tables are taken from CPython itself rather than from the Unicode data files:
   through lower() itself (see _sigma_properties).
 - The code points from U+0080 that str.isprintable() rejects, which repr()
   writes as an escape.
+- Title-case mappings where they differ from upper(), and what title() takes for
+  a letter of a word, measured through title().
+- The code points from U+0080 for which str.isalpha() and its like are true.
 
 Usage: python scripts/generate_c_unicode_case.py [output.h]
 """
 
 import sys
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 
 OUTPUT = Path(__file__).resolve().parents[1] / "src/multigen/backends/c/runtime/multigen_unicode_case.h"
@@ -68,9 +72,20 @@ def _sigma_properties() -> tuple[list[int], list[int]]:
     return cased, ignorable
 
 
+def _titles() -> list[tuple[int, list[int]]]:
+    """Return the code points whose title-case mapping is not their upper() mapping."""
+    points = (c for c in _code_points() if _is_scalar(c) and chr(c).title() != chr(c).upper())
+    return [(c, [ord(m) for m in chr(c).title()]) for c in points]
+
+
+def _where(holds: Callable[[str], bool]) -> list[int]:
+    """Return the code points from U+0080 with a property; ASCII follows fixed rules."""
+    return [c for c in range(0x80, 0x110000) if _is_scalar(c) and holds(chr(c))]
+
+
 def _nonprintable() -> list[int]:
     """Return the code points from U+0080 that repr() escapes; ASCII follows fixed rules."""
-    return [c for c in range(0x80, 0x110000) if _is_scalar(c) and not chr(c).isprintable()]
+    return _where(lambda c: not c.isprintable())
 
 
 def _ranges(points: list[int]) -> list[tuple[int, int]]:
@@ -127,6 +142,21 @@ def generate() -> str:
         "",
         "// Code points from U+0080 that repr() escapes (str.isprintable() is false).",
         *_emit_ranges("multigen_nonprintable_ranges", _ranges(_nonprintable())),
+        "",
+        "// Title-case mappings that differ from the upper-case ones.",
+        *_emit_mapping("multigen_title_map", _titles()),
+        "",
+        "// Code points from U+0080 after which title() writes lower case.",
+        *_emit_ranges("multigen_in_word_ranges", _ranges(_where(lambda c: (c + "A").title()[-1] == "a"))),
+        "",
+        "// Code points from U+0080 for which each str method is true; titlecase ones are neither upper nor lower.",
+        *_emit_ranges("multigen_alpha_ranges", _ranges(_where(str.isalpha))),
+        *_emit_ranges("multigen_decimal_ranges", _ranges(_where(str.isdecimal))),
+        *_emit_ranges("multigen_digit_ranges", _ranges(_where(str.isdigit))),
+        *_emit_ranges("multigen_numeric_ranges", _ranges(_where(str.isnumeric))),
+        *_emit_ranges("multigen_isupper_ranges", _ranges(_where(str.isupper))),
+        *_emit_ranges("multigen_islower_ranges", _ranges(_where(str.islower))),
+        *_emit_ranges("multigen_titlecase_ranges", _ranges(_where(lambda c: c.istitle() and not c.isupper()))),
         "",
         "#endif  // MGEN_UNICODE_CASE_H",
         "",

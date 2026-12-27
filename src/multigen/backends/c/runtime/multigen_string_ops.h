@@ -158,6 +158,44 @@ char* multigen_str_slice_step(const char* s, bool has_start, long long start, bo
  */
 long long multigen_str_to_int(const char* s);
 
+/** Python float(s): surrounding whitespace, inf, nan and underscores between digits are accepted. */
+double multigen_str_to_float(const char* s);
+
+bool multigen_str_isalpha(const char* s);
+bool multigen_str_isdecimal(const char* s);
+bool multigen_str_isdigit(const char* s);
+bool multigen_str_isnumeric(const char* s);
+bool multigen_str_isalnum(const char* s);
+bool multigen_str_isspace(const char* s);
+bool multigen_str_isascii(const char* s);
+bool multigen_str_isupper(const char* s);
+bool multigen_str_islower(const char* s);
+bool multigen_str_istitle(const char* s);
+
+/** Each returns a new string. A fill of other than one code point raises TypeError. */
+char* multigen_str_title(const char* s);
+char* multigen_str_capitalize(const char* s);
+char* multigen_str_swapcase(const char* s);
+char* multigen_str_ljust(const char* s, long long width, const char* fill);
+char* multigen_str_rjust(const char* s, long long width, const char* fill);
+char* multigen_str_center(const char* s, long long width, const char* fill);
+char* multigen_str_zfill(const char* s, long long width);
+char* multigen_str_repeat(const char* s, long long count);
+char* multigen_str_removeprefix(const char* s, const char* prefix);
+char* multigen_str_removesuffix(const char* s, const char* suffix);
+
+/** As multigen_str_find_range; index_of and rindex raise ValueError where the others return -1. */
+long long multigen_str_rfind(const char* s, const char* sub, long long start, long long end);
+long long multigen_str_index_of(const char* s, const char* sub, long long start, long long end);
+long long multigen_str_rindex(const char* s, const char* sub, long long start, long long end);
+
+/** Parts of a str; the caller frees `items`. A NULL sep splits at whitespace, and max < 0 sets no limit. */
+typedef struct { const char* start; size_t size; } multigen_field_t;
+typedef struct { multigen_field_t* items; size_t count, capacity; } multigen_fields_t;
+multigen_fields_t multigen_str_split_max(const char* s, const char* sep, long long max);
+multigen_fields_t multigen_str_rsplit(const char* s, const char* sep, long long max);
+multigen_fields_t multigen_str_splitlines(const char* s, bool keep_ends);
+
 /**
  * Convert float to string (caller must free result)
  * Used for f-string formatting

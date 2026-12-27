@@ -333,8 +333,8 @@ def test_complex_target() -> list:
         assert "__mgen_old = " in c_code
         assert "multigen_add_int(__mgen_old, 5)" in c_code
 
-    def test_subscript_target_with_call_in_key_error(self):
-        """A key that calls a function is refused: C evaluates the target twice."""
+    def test_subscript_target_with_call_in_key(self):
+        """A key that calls a function is evaluated once."""
         python_code = """
 def pick() -> int:
     return 0
@@ -345,8 +345,8 @@ def test_complex_target() -> list:
     my_list[pick()] += 5
     return my_list
 """
-        with pytest.raises(UnsupportedFeatureError, match="bind the container and key to variables first"):
-            self.converter.convert_code(python_code)
+        c_code = self.converter.convert_code(python_code)
+        assert c_code.count("pick()") == 1  # The definition reads pick(void).
 
 
 class TestAugmentedAssignmentIntegration:

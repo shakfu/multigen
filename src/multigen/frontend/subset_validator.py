@@ -217,6 +217,7 @@ _SUPPORTED_EXCEPTIONS_HINT = f"Use one of: {', '.join(sorted(SUPPORTED_EXCEPTION
 
 # Forms refused here unless the profile permits them (StaticProfile.permitted_forms).
 FORM_TRY_ELSE = "try_else"
+FORM_TRY_FINALLY = "try_finally"
 FORM_EXCEPT_TUPLE = "except_tuple"
 FORM_EXCEPT_AS = "except_as"
 FORM_DELETE_ITEM = "delete_item"
@@ -224,6 +225,16 @@ FORM_LOOP_OVER_ELEMENT = "loop_over_element"
 FORM_LOOP_OVER_CALL = "loop_over_call"
 FORM_NEGATIVE_INDEX = "negative_index"
 FORM_SORT_KEY = "sort_key"
+FORM_OPTIONAL = "optional"
+FORM_TUPLE = "tuple"
+FORM_INSTANCE_FIELD = "instance_field"
+FORM_ABSTRACT_METHOD = "abstract_method"  # @abstractmethod, and NotImplementedError
+FORM_CLASS_MEMBER = "class_member"  # class attributes without an annotation, and @property
+FORM_REPEAT = "repeat"  # `str * int` and `list * int`
+FORM_GLOBAL = "global"  # `global x`
+FORM_ENUM = "enum"  # classes that inherit from Enum
+FORM_EXIT = "exit"  # sys.exit() anywhere, and SystemExit
+FORM_EXCEPTION_CLASS = "exception_class"  # exception classes of the module, and `raise ... from e`
 
 
 def _annotated_as(annotation: Optional[ast.expr], name: str) -> bool:
@@ -350,9 +361,12 @@ def _items_target_ids(tree: ast.AST) -> frozenset[int]:
 
 
 def _sort_key_ids(tree: ast.AST) -> frozenset[int]:
-    """Identify one-argument lambdas passed as `key=` to `sorted()`, `min()`, `max()` or `.sort()`: these are called in place."""
+    """Identify one-argument lambdas passed as `key=` to `sorted()`, `min()`, `max()` or `.sort()`, and the tuples these return.
+
+    They are called in place.
+    """
     return frozenset(
-        id(keyword.value)
+        id(part)
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and (
@@ -364,6 +378,8 @@ def _sort_key_ids(tree: ast.AST) -> frozenset[int]:
         and isinstance(keyword.value, ast.Lambda)
         and len(keyword.value.args.args) == 1
         and sum(1 for _ in ast.iter_child_nodes(keyword.value.args)) == 1
+        for part in (keyword.value, keyword.value.body)
+        if isinstance(part, (ast.Lambda, ast.Tuple))
     )
 
 
@@ -392,6 +408,7 @@ class StaticPythonSubsetValidator:
     def __init__(self, permitted_forms: frozenset[str] = frozenset()) -> None:
         self.log = log.config(self.__class__.__name__)
         self.permitted_forms = permitted_forms
+        self._module_exceptions: frozenset[str] = frozenset()
         self.feature_rules = self._initialize_feature_rules()
         for key, rule in self.feature_rules.items():
             rule.key = key
@@ -440,6 +457,7 @@ class StaticPythonSubsetValidator:
         """Validate an AST against the subset rules."""
         result = ValidationResult(is_valid=True, tier=SubsetTier.TIER_1_FUNDAMENTAL)
         max_tier = SubsetTier.TIER_1_FUNDAMENTAL
+        self._module_exceptions = self._find_exception_classes(tree)
 
         context = ValidationContext(
             annotation_nodes=_annotation_node_ids(tree),
@@ -544,6 +562,8 @@ class StaticPythonSubsetValidator:
         if not recognised:
             if FORM_DELETE_ITEM in self.permitted_forms and isinstance(node, (ast.Delete, ast.Del)):
                 return result  # The backend takes `del c[k]` and refuses the other targets.
+            if FORM_GLOBAL in self.permitted_forms and isinstance(node, ast.Global):
+                return result
             if node_type not in STRUCTURAL_AST_NODES:
                 # Unrecognised construct: reject rather than let it reach a
                 # backend that will either fail late or silently drop it.
@@ -762,6 +782,10 @@ class StaticPythonSubsetValidator:
             status=FeatureStatus.NOT_SUPPORTED,
             description="Tuple values are not translatable; tuples in type annotations are",
             ast_nodes=[ast.Tuple],
+            context_matcher=lambda node, context: (
+                FORM_TUPLE not in self.permitted_forms
+                and (FORM_SORT_KEY not in self.permitted_forms or id(node) not in context.sort_keys)
+            ),
             skip_in_annotations=True,
             c_mapping="Anonymous C structs",
         )
@@ -952,7 +976,8 @@ class StaticPythonSubsetValidator:
             description=(
                 "try/except on the built-in exception names, raised as `raise ValueError(...)`. "
                 "`else`, `finally`, `except ... as e` and `except (A, B)` are refused: no backend translates "
-                "them correctly. The `c` profile accepts `else`, `except (A, B)`, and `as e` where `e` is read as text"
+                "them correctly. The `c` profile accepts `else`, `finally`, `except (A, B)`, and `as e` where `e` is "
+                "read as text"
             ),
             ast_nodes=[ast.Try, ast.Raise, ast.ExceptHandler],
             diagnose=self._diagnose_exception_handling,
@@ -1014,7 +1039,14 @@ class StaticPythonSubsetValidator:
                 )
 
         allowed_decorators = {"staticmethod", "classmethod"}
+        if FORM_ABSTRACT_METHOD in self.permitted_forms:
+            allowed_decorators.add("abstractmethod")
+        if FORM_CLASS_MEMBER in self.permitted_forms:
+            allowed_decorators.add("property")
         for decorator in node.decorator_list:
+            if isinstance(decorator, ast.Attribute) and FORM_CLASS_MEMBER in self.permitted_forms:
+                if ast.unparse(decorator) in (f"{node.name}.setter", "abc.abstractmethod"):
+                    continue
             if isinstance(decorator, ast.Name) and decorator.id not in allowed_decorators:
                 return self._diagnostic(
                     RuleId.UNSUPPORTED_DECORATOR,
@@ -1046,6 +1078,8 @@ class StaticPythonSubsetValidator:
             elif isinstance(node.iter, ast.Attribute):
                 # Attribute access (shouldn't normally be iterable, but allowed)
                 return True
+            if isinstance(node.iter, (ast.Tuple, ast.List, ast.ListComp, ast.Constant, ast.JoinedStr)):
+                return FORM_TUPLE in self.permitted_forms
             return isinstance(node.iter, ast.Subscript) and FORM_LOOP_OVER_ELEMENT in self.permitted_forms
         elif isinstance(node, ast.Assert):
             # Assert statements are allowed - they map to C assert()
@@ -1070,11 +1104,14 @@ class StaticPythonSubsetValidator:
         for stmt in node.body:
             if isinstance(stmt, ast.AnnAssign):
                 # Type-annotated field - validate type is supported
-                if not self._is_supported_type_annotation(stmt.annotation):
+                if FORM_INSTANCE_FIELD not in self.permitted_forms and not self._is_supported_type_annotation(
+                    stmt.annotation
+                ):
                     return False
             elif isinstance(stmt, ast.Assign):
                 # Regular assignment without type annotation - not allowed
-                return False
+                if FORM_CLASS_MEMBER not in self.permitted_forms:
+                    return False
             elif isinstance(stmt, ast.FunctionDef):
                 if stmt.name.startswith("__"):
                     continue  # Magic methods are OK
@@ -1114,7 +1151,9 @@ class StaticPythonSubsetValidator:
         return any(keyword.arg == "metaclass" for keyword in node.keywords)
 
     def _matches_enum(self, node: ast.ClassDef) -> bool:
-        """A class inheriting from Enum is governed by the enum rule."""
+        """A class inheriting from Enum is governed by the enum rule, unless the backend translates it as a class."""
+        if FORM_ENUM in self.permitted_forms:
+            return False
         for base in node.bases:
             if isinstance(base, ast.Name) and base.id == "Enum":
                 return True
@@ -1155,11 +1194,8 @@ class StaticPythonSubsetValidator:
     def _matches_union_type(self, node: ast.Subscript) -> bool:
         """Union[...] and Optional[...] subscripts, as opposed to generics."""
         target = node.value
-        if isinstance(target, ast.Name):
-            return target.id in ("Union", "Optional")
-        if isinstance(target, ast.Attribute):
-            return target.attr in ("Union", "Optional")
-        return False
+        name = target.id if isinstance(target, ast.Name) else target.attr if isinstance(target, ast.Attribute) else ""
+        return name == "Union" or (name == "Optional" and FORM_OPTIONAL not in self.permitted_forms)
 
     def _is_supported_type_annotation(self, node: ast.expr) -> bool:
         """Check if a type annotation is supported for struct fields."""
@@ -1190,7 +1226,7 @@ class StaticPythonSubsetValidator:
             if isinstance(elt, ast.UnaryOp) and isinstance(elt.op, (ast.USub, ast.UAdd)):
                 elt = elt.operand
             if isinstance(elt, ast.Constant):
-                return type(elt.value)
+                return None if elt.value is None and FORM_OPTIONAL in self.permitted_forms else type(elt.value)
             return type(elt) if isinstance(elt, (ast.List, ast.Dict, ast.Set, ast.Tuple)) else None
 
         return len({kind(elt) for elt in node.elts} - {None}) <= 1
@@ -1269,6 +1305,25 @@ class StaticPythonSubsetValidator:
             return node.func.id not in forbidden_functions
         return True
 
+    @property
+    def _exceptions(self) -> frozenset[str]:
+        """The exceptions a program may name."""
+        extra = {"NotImplementedError"} if FORM_ABSTRACT_METHOD in self.permitted_forms else set()
+        if FORM_EXIT in self.permitted_forms:
+            extra.add("SystemExit")
+        return SUPPORTED_EXCEPTIONS | extra | self._module_exceptions
+
+    def _find_exception_classes(self, tree: ast.AST) -> frozenset[str]:
+        """Return the exception classes that a module defines, if the backend translates them."""
+        found: set[str] = set()
+        if FORM_EXCEPTION_CLASS in self.permitted_forms:
+            self._module_exceptions = frozenset()
+            bases = self._exceptions - {"SystemExit"}
+            for node in getattr(tree, "body", []):
+                if isinstance(node, ast.ClassDef) and any(ast.unparse(b) in bases | found for b in node.bases):
+                    found.add(node.name)
+        return frozenset(found)
+
     def _diagnose_exception_handling(self, node: ast.AST, context: ValidationContext) -> Optional[Diagnostic]:
         """Validate exception handling constraints.
 
@@ -1286,13 +1341,13 @@ class StaticPythonSubsetValidator:
         if isinstance(node, ast.Try):
             if node.orelse and FORM_TRY_ELSE not in self.permitted_forms:
                 return refuse("try/else is not supported", "Move the else body after the try statement.")
-            if node.finalbody:
+            if node.finalbody and FORM_TRY_FINALLY not in self.permitted_forms:
                 return refuse("try/finally is not supported", "Run the cleanup explicitly on each path.")
             return None
 
         elif isinstance(node, ast.Raise):
             # Check for exception chaining (raise ... from ...)
-            if node.cause is not None:
+            if node.cause is not None and FORM_EXCEPTION_CLASS not in self.permitted_forms:
                 return self._diagnostic(
                     RuleId.EXCEPTION_CHAINING,
                     "Exception chaining (raise ... from ...) is not supported "
@@ -1305,11 +1360,14 @@ class StaticPythonSubsetValidator:
             if node.exc is None:
                 return None
             exc = node.exc
+            bare = FORM_EXCEPTION_CLASS in self.permitted_forms or getattr(exc, "id", "") == "NotImplementedError"
+            if isinstance(exc, ast.Name) and bare and exc.id in self._exceptions:
+                return None
             if not (isinstance(exc, ast.Call) and isinstance(exc.func, ast.Name)):
                 return refuse(
                     "raise needs an exception call", 'Write `raise ValueError("message")`, or a bare `raise`.'
                 )
-            if exc.func.id not in SUPPORTED_EXCEPTIONS:
+            if exc.func.id not in self._exceptions:
                 return refuse(f"Unsupported exception type: {exc.func.id}", _SUPPORTED_EXCEPTIONS_HINT)
             return None
 
@@ -1328,7 +1386,7 @@ class StaticPythonSubsetValidator:
                 types = node.type.elts
             for exc_type in types:
                 name = exc_type.id if isinstance(exc_type, ast.Name) else None
-                if name not in SUPPORTED_EXCEPTIONS:
+                if name not in self._exceptions:
                     return refuse(f"Unsupported exception type: {name or 'expression'}", _SUPPORTED_EXCEPTIONS_HINT)
 
         return None

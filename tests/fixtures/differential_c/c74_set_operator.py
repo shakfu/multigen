@@ -1,4 +1,4 @@
-"""C74: set operators are refused, not emitted as C arithmetic on structs."""
+"""C74: set operators; they were once emitted as C arithmetic on structs."""
 
 
 def main() -> int:

@@ -16,6 +16,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "multigen_error_handling.h"
 
 #ifdef __cplusplus
@@ -83,6 +84,17 @@ void multigen_stable_sort(void* base, size_t count, size_t size, int (*compare)(
 /* Stable sort of a list by the key in the same position of a second array. */
 void multigen_sort_by_key(void* base, size_t count, size_t size, const void* keys, size_t key_size,
                           int (*compare)(const void*, const void*), bool reverse);
+/* A tuple key is one list per element. The list that is sorted then holds row numbers, which this compares. */
+#define MULTIGEN_KEY_COLUMNS 8
+typedef struct {
+    const void* data;
+    size_t size;
+    int (*compare)(const void*, const void*);
+} multigen_key_column_t;
+extern multigen_key_column_t multigen_key_columns[MULTIGEN_KEY_COLUMNS];
+extern size_t multigen_key_column_count;
+int multigen_compare_rows(const void* a, const void* b);
+
 /* The position of the first smallest or largest key, for min() and max() with key=. There is at least one. */
 size_t multigen_best_key(const void* keys, size_t count, size_t size, int (*compare)(const void*, const void*),
                          bool largest);
@@ -266,6 +278,16 @@ static inline ptrdiff_t multigen_store_index(ptrdiff_t index, ptrdiff_t size) {
 __attribute__((cold)) void multigen_missing_int(long long key);
 __attribute__((cold)) void multigen_missing_float(double key);
 __attribute__((cold)) void multigen_missing_str(const char* key);
+__attribute__((cold)) void multigen_missing_text(const char* repr);
+
+/* Add a value to the hash of a tuple's earlier elements. */
+static inline size_t multigen_hash_mix(size_t hash, size_t value) {
+    uint64_t mixed = ((uint64_t)hash ^ (uint64_t)value) * 0x9E3779B97F4A7C15u;
+    return (size_t)(mixed ^ (mixed >> 32));
+}
+/* Raise the ValueError of unpacking `size` elements into `wanted` targets. */
+void multigen_check_unpack(long long size, long long wanted);
+
 #define multigen_missing_key(key) \
     _Generic((key), \
         double: multigen_missing_float, \

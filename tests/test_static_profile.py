@@ -110,8 +110,28 @@ class TestPermittedForms:
         assert c.validate_code(sort).is_valid
         assert c.validate_code(best).is_valid
         assert not StaticValidator(PORTABLE).validate_code(sort).is_valid
+        pair = "def f(xs: list[int]) -> None:\n    xs.sort(key=lambda x: (x % 2, x))\n"
+        assert c.validate_code(pair).is_valid
+        assert not StaticValidator(PORTABLE).validate_code(pair).is_valid
+        value = "def f() -> int:\n    g = (1, 2)\n    return 0\n"
+        assert c.validate_code(value).is_valid
+        assert not StaticValidator(PORTABLE).validate_code(value).is_valid
         assert not c.validate_code(two).is_valid
         assert not c.validate_code(bound).is_valid
+
+    def test_only_c_accepts_an_instance_field_in_a_dataclass(self):
+        code = (
+            "from dataclasses import dataclass\n\n\nclass P:\n    def __init__(self) -> None:\n        self.v: int = 1\n\n\n"
+            "@dataclass\nclass D:\n    p: P\n"
+        )
+        assert StaticValidator(get_profile("c")).validate_code(code).is_valid
+        assert not StaticValidator(PORTABLE).validate_code(code).is_valid
+
+    def test_c_accepts_optional_but_no_other_union(self):
+        code = "from typing import {0}\n\n\ndef f(x: {0}[{1}]) -> int:\n    return 0\n"
+        c = StaticValidator(get_profile("c"))
+        assert c.validate_code(code.format("Optional", "int")).is_valid  # The backend checks what may be None.
+        assert not c.validate_code(code.format("Union", "int, str")).is_valid
 
     def test_portable_still_refuses_try_else(self):
         code = (

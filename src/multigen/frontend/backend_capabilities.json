@@ -27,8 +27,8 @@
         "run": "matches"
       },
       "enums": {
-        "emit": "refuses",
-        "run": "skipped"
+        "emit": "ok",
+        "run": "matches"
       },
       "exceptions": {
         "emit": "ok",
@@ -71,8 +71,8 @@
         "run": "skipped"
       },
       "tuples": {
-        "emit": "refuses",
-        "run": "skipped"
+        "emit": "ok",
+        "run": "matches"
       },
       "union_types": {
         "emit": "refuses",

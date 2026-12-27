@@ -23,8 +23,6 @@ FIXTURES = Path(__file__).parent / "fixtures" / "differential_c"
 # The value is a substring of the expected error.
 REFUSED: dict[str, str] = {
     "c53_bool_in_container": "3 > 2 is a bool where an int is declared",
-    "c73_module_level_statement": "Module-level Expr statements are not supported",
-    "c74_set_operator": "a | b is not supported",
     "c75_or_mixed_types": "n or 2.5 may yield double or int",
     "c94_typevar": "TypeVar 'T' is not supported",
     "c95_typevar_annotated": "TypeVar 'T' is not supported",
@@ -60,16 +58,11 @@ REFUSED: dict[str, str] = {
     "c144_str_minus_str": "a - 'cd' is not supported for operands str and str",
     "c145_str_plus_bool": "name() + True is not supported for operands str and bool",
     "c146_str_compared_with_number": "name() == 1 compares a str with a number",
-    "c147_str_times_int": "a * 2 is not supported for operands str and int",
     "c148_invert_float": "~x is not supported for an operand float",
-    "c150_index_literal": "[3, 1, 2][1] indexes a literal",
     "c156_dict_comprehension_float_key": "builds a dict[float, int]",
-    "c157_index_call_result": "s.split()[1] indexes a call's result",
     "c159_bare_annotation_append": "a bare 'list' annotation holds int here",
     "c163_print_set": "CPython's set order is not reproduced",
-    "c165_dict_get_no_default": "returns None for a missing key",
-    "c178_augmented_store_call_in_key": "bind the container and key to variables first",
-    "c179_augmented_store_reordered": "bind the right side to a variable first",
+    "c297_get_on_unannotated_dict": "returns None for a missing key",
     "c187_generator_expression_len": "is only supported as the argument of sum(), min(), max(), sorted(), any() or all()",
     "c188_generator_expression_truth": "is only supported as the argument of sum(), min(), max(), sorted(), any() or all()",
     "c258_any_over_set_may_raise": "CPython's set order is not reproduced",
@@ -77,6 +70,13 @@ REFUSED: dict[str, str] = {
     "c264_float_sum_over_set": "CPython's set order is not reproduced",
     "c271_sort_set_by_key": "CPython's set order is not reproduced",
     "c277_max_key_over_set": "may depend on the order of a set",
+    "c286_tuple_key_with_effects": "has effects",
+    "c281_keyword_effects_out_of_order": "in the order of the parameters",
+    "c287_shared_default_instance": "use a number, str, bool or None",
+    "c282_mutable_default": "use a number, str, bool or None",
+    "c294_none_before_effects": "may be None, which Python finds after the other operand has run",
+    "c295_optional_identity": "compares values by identity",
+    "c296_union": "does not support union types",
     "c272_sort_key_changes_list": "so it cannot be a sort key",
     "c194_list_of_namedtuples": "containers of NamedTuples are not supported",
     "c195_print_list_of_instances": "which Python prints by address",
@@ -94,6 +94,37 @@ REFUSED: dict[str, str] = {
     "s08_unhandled_builtin": "Built-in divmod() is not supported",
     "c223_dict_of_dicts": "dict[str, dict[str, int]] is not supported",
     "c225_in_list_of_other_type": "'a' is a str where an int is declared",
+    "c308_tuple_index_not_constant": "the index of a tuple must be a constant in range",
+    "c309_tuple_wrong_length": "t has 2 elements, not 3",
+    "c310_tuple_any_length": "a tuple has a fixed number of elements",
+    "c311_tuple_changes_type": "'a' is a str where an int is declared",
+    "c312_tuple_of_list_as_key": "tuple[int, list[int]] as a dict key or set element",
+    "c313_tuple_of_instance_as_key": "tuple[A, int] as a dict key or set element",
+    "c314_tuple_plus_tuple": "cannot determine the type of (1, 2) + (3",
+    "c315_starred_target": "Starred",
+    "c319_keep_dict_view": "use list(ages.keys())",
+    "c320_compare_dict_view": "use list(ages.keys())",
+    "c321_index_type": "'a' is a str where an int is declared",
+    "c328_keep_reversed": "use list(reversed(xs))",
+    "c329_reversed_of_changing_list": "is not supported where its list may change",
+    "c349_two_base_classes": "only one base class is supported",
+    "c350_override_adds_parameter": "must take the parameters of A.f()",
+    "c351_list_of_subclass_as_list_of_base": "bs is a list[B] where a list[A] is declared",
+    "c352_field_read_before_set": "is read before __init__ of 'B' sets it",
+    "c353_field_of_a_subclass": "test isinstance(x, B) first",
+    "c354_truth_of_a_subclass": "calls __bool__()",
+    "c355_dataclass_eq_with_subclasses": "== of a dataclass that has subclasses",
+    "c356_abstract_instance": "A() raises TypeError: f is abstract",
+    "c357_missing_super_init": "does not call super().__init__()",
+    "c378_class_attribute_set_on_subclass": "assign to an attribute of the class whose body defines it",
+    "c379_property_without_setter": "the property has no setter",
+    "c380_exception_text_is_a_tuple": "call super().__init__(text)",
+    "c387_module_variable_used_early": "f() runs before the module defines 'LATER'",
+    "c389_module_container_unannotated": "Annotate the module variable 'xs'",
+    "c406_module_name_may_be_unbound": "'kind' may have no value after the module's statements",
+    "c414_member_stored_as_int": "Level.LOW is stored as int, which would lose that it is a member of Level",
+    "c419_member_printed_as_int": "Level.TOP is stored as int, which would lose that it is a member of Level",
+    "c416_exit_with_list": "use an int, bool, str or None",
 }
 
 # Programs whose last print needs what C does not reproduce: an int beyond 64 bits, a complex
@@ -104,6 +135,7 @@ STOPS: dict[str, str] = {
     "c30_overflow_augmented": "int result of + needs more than 64 bits",
     "c31_overflow_shift": "int result of << needs more than 64 bits",
     "c32_overflow_int_of_str": "int() of '9223372036854775808' needs more than 64 bits",
+    "c397_stop_other_digits": "multigen: int() of a str with digits other than 0-9",
     "c33_overflow_float_to_int": "int result of a float conversion needs more than 64 bits",
     "c34_overflow_negate": "int result of unary - needs more than 64 bits",
     "c35_overflow_abs": "int result of abs() needs more than 64 bits",
@@ -175,7 +207,8 @@ def _check_probe(
         assert STOPS[program.stem] in proc.stderr, proc.stderr
         return proc
     assert proc.stdout == expected.stdout, proc.stderr
-    assert (proc.returncode == 0) == (expected.returncode == 0), proc.stderr
+    # An uncaught exception ends C with another status than CPython's 1.
+    assert proc.returncode == expected.returncode or (expected.returncode == 1 and proc.returncode), proc.stderr
     return proc
 
 

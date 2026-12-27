@@ -41,10 +41,10 @@ class TestGenericsAreSupported:
 class TestCRefusesRatherThanEmitsInvalidCode:
     """An unsupported expression must not become a comment in a value position."""
 
-    def test_tuple_value_is_refused(self):
-        source = "def f() -> int:\n    p: tuple[int, int] = (3, 4)\n    return p[0]\n"
+    def test_tuple_of_any_length_is_refused(self):
+        source = "def f(p: tuple[int, ...]) -> int:\n    return p[0]\n"
 
-        with pytest.raises(UnsupportedFeatureError, match="Tuple"):
+        with pytest.raises(UnsupportedFeatureError, match="fixed number of elements"):
             _emit("c", source)
 
     def test_no_unsupported_comment_reaches_generated_c(self):

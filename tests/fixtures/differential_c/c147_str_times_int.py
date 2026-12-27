@@ -1,4 +1,4 @@
-"""C147: str * int is refused; it is not translated and failed to build."""
+"""C147: str * int, which failed to build before it was translated."""
 
 
 def main() -> int:

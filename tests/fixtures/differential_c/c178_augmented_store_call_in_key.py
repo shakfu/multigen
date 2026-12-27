@@ -1,4 +1,4 @@
-"""C178: op= whose key calls a function; C would call it twice."""
+"""C178: op= whose key calls a function; C must call it once."""
 
 
 def pick(n: int) -> int:

@@ -248,6 +248,20 @@ static size_t case_convert(const char* s, const multigen_case_map_t* table, size
 }
 
 static char* case_string(const char* s, bool lower) {
+    // ASCII text keeps its length; the first other byte leaves this for the table.
+    size_t size = strlen(s);
+    char* ascii = malloc(size + 1);
+    if (!ascii) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate string");
+    unsigned char seen = 0;
+    const unsigned char first = lower ? 'A' : 'a';
+    for (size_t i = 0; i < size; i++) {
+        unsigned char c = (unsigned char)s[i];
+        seen |= c;
+        ascii[i] = (char)(c ^ ((unsigned char)(c - first) < 26 ? 0x20 : 0));
+    }
+    ascii[size] = '\0';
+    if (seen < 0x80) return ascii;
+    free(ascii);
     const multigen_case_map_t* table = lower ? multigen_lower_map : multigen_upper_map;
     size_t n = lower ? MGEN_COUNT(multigen_lower_map) : MGEN_COUNT(multigen_upper_map);
     size_t len = case_convert(s, table, n, lower, NULL);
@@ -519,6 +533,20 @@ char* multigen_str_slice_step(const char* s, bool has_start, long long start, bo
 
 // F-string support functions
 
+// Write value in base 10; out holds at least 21 bytes. Returns the length.
+static size_t write_int(char* out, long long value) {
+    char digits[20];
+    size_t n = 0, len = 0;
+    unsigned long long rest = value < 0 ? 0 - (unsigned long long)value : (unsigned long long)value;
+    do {
+        digits[n++] = (char)('0' + rest % 10);
+    } while (rest /= 10);
+    if (value < 0) out[len++] = '-';
+    while (n) out[len++] = digits[--n];
+    out[len] = '\0';
+    return len;
+}
+
 char* multigen_int_to_string(long long value) {
     // Allocate enough space for the string representation
     // Max is 20 chars (-9223372036854775808) + null terminator
@@ -527,15 +555,30 @@ char* multigen_int_to_string(long long value) {
         MGEN_SET_ERROR(MGEN_ERROR_MEMORY, "Failed to allocate memory for int to string");
         return NULL;
     }
-    snprintf(result, 21, "%lld", value);
+    write_int(result, value);
     return result;
 }
 
-long long multigen_str_to_int(const char* s) {
-    const char* p = s;
-    while (isspace((unsigned char)*p)) {
-        p++;
+// What int() and float() skip: str.isspace() without U+001C to U+001F.
+static const char* skip_spaces(const char* p) {
+    unsigned c;
+    for (size_t n; (n = utf8_decode(p, &c), py_isspace(c) && (c < 0x1C || c > 0x1F)); p += n) {}
+    return p;
+}
+
+// Python reads the decimal digits of every script; only 0-9 are translated.
+static void stop_at_other_digits(const char* s, const char* type) {
+    char message[64];
+    for (unsigned c; *s;) {
+        s += utf8_decode(s, &c);
+        if (c < 0x80 || !in_ranges(multigen_decimal_ranges, MGEN_COUNT(multigen_decimal_ranges), c)) continue;
+        snprintf(message, sizeof message, "%s() of a str with digits other than 0-9", type);
+        mgen_unsupported(message);
     }
+}
+
+long long multigen_str_to_int(const char* s) {
+    const char* p = skip_spaces(s);
     bool negative = *p == '-';
     if (*p == '+' || *p == '-') {
         p++;
@@ -557,11 +600,10 @@ long long multigen_str_to_int(const char* s) {
             break;
         }
     }
-    while (isspace((unsigned char)*p)) {
-        p++;
-    }
+    p = skip_spaces(p);
     char message[256];
     if (digits == 0 || *p != '\0') {
+        stop_at_other_digits(s, "int");
         multigen_sb_t sb = {0};
         multigen_sb_str_repr(&sb, s);
         char* shown = multigen_sb_finish(&sb);
@@ -684,7 +726,7 @@ void multigen_sb_puts(multigen_sb_t* sb, const char* s) {
 
 void multigen_sb_int(multigen_sb_t* sb, long long value) {
     char buf[24];
-    sb_write(sb, buf, (size_t)snprintf(buf, sizeof buf, "%lld", value));
+    sb_write(sb, buf, write_int(buf, value));
 }
 
 void multigen_sb_str_repr(multigen_sb_t* sb, const char* s) {
@@ -721,4 +763,339 @@ char* multigen_sb_finish(multigen_sb_t* sb) {
         sb_write(sb, "", 0);
     }
     return sb->data;
+}
+
+// ---- Predicates, case by word, padding, searches from the right and splits. ----
+
+#define MGEN_IN(table, c) in_ranges(table, MGEN_COUNT(table), c)
+
+static bool is_upper(unsigned c) { return c < 0x80 ? c >= 'A' && c <= 'Z' : MGEN_IN(multigen_isupper_ranges, c); }
+static bool is_lower(unsigned c) { return c < 0x80 ? c >= 'a' && c <= 'z' : MGEN_IN(multigen_islower_ranges, c); }
+static bool is_titlecase(unsigned c) { return c >= 0x80 && MGEN_IN(multigen_titlecase_ranges, c); }
+static bool is_alpha(unsigned c) { return c < 0x80 ? is_upper(c) || is_lower(c) : MGEN_IN(multigen_alpha_ranges, c); }
+static bool is_ascii_digit(unsigned c) { return c >= '0' && c <= '9'; }
+static bool is_decimal(unsigned c) { return c < 0x80 ? is_ascii_digit(c) : MGEN_IN(multigen_decimal_ranges, c); }
+static bool is_digit(unsigned c) { return c < 0x80 ? is_ascii_digit(c) : MGEN_IN(multigen_digit_ranges, c); }
+static bool is_numeric(unsigned c) { return c < 0x80 ? is_ascii_digit(c) : MGEN_IN(multigen_numeric_ranges, c); }
+static bool is_alnum(unsigned c) { return is_alpha(c) || is_numeric(c) || is_digit(c); }
+
+static bool every(const char* s, bool (*holds)(unsigned)) {
+    unsigned c;
+    if (!*s) return false;
+    while (*s) {
+        s += utf8_decode(s, &c);
+        if (!holds(c)) return false;
+    }
+    return true;
+}
+
+bool multigen_str_isalpha(const char* s) { return every(s, is_alpha); }
+bool multigen_str_isdecimal(const char* s) { return every(s, is_decimal); }
+bool multigen_str_isdigit(const char* s) { return every(s, is_digit); }
+bool multigen_str_isnumeric(const char* s) { return every(s, is_numeric); }
+bool multigen_str_isalnum(const char* s) { return every(s, is_alnum); }
+bool multigen_str_isspace(const char* s) { return every(s, py_isspace); }
+
+bool multigen_str_isascii(const char* s) {
+    while (*s && (unsigned char)*s < 0x80) s++;
+    return !*s;
+}
+
+// Every cased code point is of the wanted case, and there is one.
+static bool one_case(const char* s, bool (*wanted)(unsigned), bool (*other)(unsigned)) {
+    bool found = false;
+    for (unsigned c; *s;) {
+        s += utf8_decode(s, &c);
+        if (other(c) || is_titlecase(c)) return false;
+        found = found || wanted(c);
+    }
+    return found;
+}
+
+bool multigen_str_isupper(const char* s) { return one_case(s, is_upper, is_lower); }
+bool multigen_str_islower(const char* s) { return one_case(s, is_lower, is_upper); }
+
+bool multigen_str_istitle(const char* s) {
+    bool found = false, in_word = false;
+    for (unsigned c; *s;) {
+        s += utf8_decode(s, &c);
+        bool starts = is_upper(c) || is_titlecase(c), follows = !starts && is_lower(c);
+        if (in_word ? starts : follows) return false;
+        in_word = starts || follows;
+        found = found || in_word;
+    }
+    return found;
+}
+
+typedef enum { TO_LOWER, TO_UPPER, TO_TITLE } case_t;
+
+// Append the mapping of the code point at p, which is `step` bytes of s.
+static void put_case(multigen_sb_t* sb, const char* s, const char* p, unsigned c, size_t step, case_t to) {
+    if (c < 0x80) {
+        char ascii = (char)(to == TO_LOWER ? (is_upper(c) ? c + 32 : c) : is_lower(c) ? c - 32 : c);
+        sb_write(sb, &ascii, 1);
+        return;
+    }
+    const multigen_case_map_t* m = NULL;
+    uint32_t key = c, sigma = 0;
+    if (step > 1) {
+        if (to == TO_LOWER && c == 0x3A3) sigma = is_final_sigma(s, p, step) ? 0x3C2 : 0x3C3;
+        if (to == TO_TITLE) m = bsearch(&key, multigen_title_map, MGEN_COUNT(multigen_title_map), sizeof *m, compare_case_map);
+        if (to != TO_LOWER && !m) m = bsearch(&key, multigen_upper_map, MGEN_COUNT(multigen_upper_map), sizeof *m, compare_case_map);
+        if (to == TO_LOWER && !sigma) m = bsearch(&key, multigen_lower_map, MGEN_COUNT(multigen_lower_map), sizeof *m, compare_case_map);
+    }
+    char buf[4];
+    if (sigma) {
+        sb_write(sb, buf, utf8_encode(sigma, buf));
+    } else if (m) {
+        for (int i = 0; i < 3 && m->to[i]; i++) sb_write(sb, buf, utf8_encode(m->to[i], buf));
+    } else {
+        sb_write(sb, p, step);
+    }
+}
+
+char* multigen_str_title(const char* s) {
+    multigen_sb_t sb = {0};
+    bool in_word = false;
+    unsigned c;
+    size_t step;
+    for (const char* p = s; *p; p += step) {
+        step = utf8_decode(p, &c);
+        put_case(&sb, s, p, c, step, in_word ? TO_LOWER : TO_TITLE);
+        in_word = c < 0x80 ? is_alpha(c) : MGEN_IN(multigen_in_word_ranges, c);
+    }
+    return multigen_sb_finish(&sb);
+}
+
+char* multigen_str_capitalize(const char* s) {
+    multigen_sb_t sb = {0};
+    unsigned c;
+    size_t step;
+    for (const char* p = s; *p; p += step) {
+        step = utf8_decode(p, &c);
+        put_case(&sb, s, p, c, step, p == s ? TO_TITLE : TO_LOWER);
+    }
+    return multigen_sb_finish(&sb);
+}
+
+char* multigen_str_swapcase(const char* s) {
+    multigen_sb_t sb = {0};
+    unsigned c;
+    size_t step;
+    for (const char* p = s; *p; p += step) {
+        step = utf8_decode(p, &c);
+        if (is_upper(c)) put_case(&sb, s, p, c, step, TO_LOWER);
+        else if (is_lower(c)) put_case(&sb, s, p, c, step, TO_UPPER);
+        else sb_write(&sb, p, step);
+    }
+    return multigen_sb_finish(&sb);
+}
+
+static char* pad(const char* s, long long left, long long right, const char* fill) {
+    unsigned c;
+    size_t n = *fill ? utf8_decode(fill, &c) : 0;
+    if (!n || fill[n]) mgen_raise(MGEN_ERROR_TYPE, "The fill character must be exactly one character long");
+    multigen_sb_t sb = {0};
+    while (left-- > 0) sb_write(&sb, fill, n);
+    multigen_sb_puts(&sb, s);
+    while (right-- > 0) sb_write(&sb, fill, n);
+    return multigen_sb_finish(&sb);
+}
+
+char* multigen_str_ljust(const char* s, long long width, const char* fill) {
+    return pad(s, 0, width - multigen_str_len(s), fill);
+}
+
+char* multigen_str_rjust(const char* s, long long width, const char* fill) {
+    return pad(s, width - multigen_str_len(s), 0, fill);
+}
+
+char* multigen_str_center(const char* s, long long width, const char* fill) {
+    long long space = width - multigen_str_len(s);
+    long long left = space > 0 ? space / 2 + (space & width & 1) : 0;  // CPython's choice for an odd space.
+    return pad(s, left, space - left, fill);
+}
+
+char* multigen_str_zfill(const char* s, long long width) {
+    multigen_sb_t sb = {0};
+    long long zeros = width - multigen_str_len(s);
+    if (*s == '+' || *s == '-') sb_write(&sb, s++, 1);
+    while (zeros-- > 0) sb_write(&sb, "0", 1);
+    multigen_sb_puts(&sb, s);
+    return multigen_sb_finish(&sb);
+}
+
+char* multigen_str_repeat(const char* s, long long count) {
+    size_t n = strlen(s), times = count > 0 ? (size_t)count : 0;
+    if (n && times > (SIZE_MAX - 1) / n) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate string");
+    char* r = malloc(n * times + 1);
+    if (!r) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate string");
+    for (size_t i = 0; i < times; i++) memcpy(r + i * n, s, n);
+    r[n * times] = '\0';
+    return r;
+}
+
+char* multigen_str_removeprefix(const char* s, const char* prefix) {
+    return multigen_strdup(multigen_str_startswith(s, prefix) ? s + strlen(prefix) : s);
+}
+
+char* multigen_str_removesuffix(const char* s, const char* suffix) {
+    return dup_range(s, strlen(s) - (multigen_str_endswith(s, suffix) ? strlen(suffix) : 0));
+}
+
+long long multigen_str_rfind(const char* s, const char* sub, long long start, long long end) {
+    long long found = -1, len = multigen_str_len(s);
+    if (start < 0 && (start += len) < 0) start = 0;
+    for (long long at; (at = multigen_str_find_range(s, sub, start, end)) >= 0; start = at + 1) found = at;
+    return found;
+}
+
+static long long found_at(long long at) {
+    if (at < 0) mgen_raise(MGEN_ERROR_VALUE, "substring not found");
+    return at;
+}
+
+long long multigen_str_index_of(const char* s, const char* sub, long long start, long long end) {
+    return found_at(multigen_str_find_range(s, sub, start, end));
+}
+
+long long multigen_str_rindex(const char* s, const char* sub, long long start, long long end) {
+    return found_at(multigen_str_rfind(s, sub, start, end));
+}
+
+static void add_field(multigen_fields_t* fields, const char* start, const char* end) {
+    if (fields->count == fields->capacity) {
+        fields->capacity = fields->capacity ? fields->capacity * 2 : 8;
+        multigen_field_t* items = realloc(fields->items, fields->capacity * sizeof *items);
+        if (!items) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate string");
+        fields->items = items;
+    }
+    fields->items[fields->count++] = (multigen_field_t){start, (size_t)(end - start)};
+}
+
+multigen_fields_t multigen_str_split_max(const char* s, const char* sep, long long max) {
+    multigen_fields_t fields = {0};
+    size_t size;
+    unsigned c;
+    while (max < 0 || (long long)fields.count < max) {
+        const char* field = multigen_str_split_next(&s, sep, &size);
+        if (!field) return fields;
+        add_field(&fields, field, field + size);
+    }
+    if (!s) return fields;
+    if (sep && !*sep) mgen_raise(MGEN_ERROR_VALUE, "empty separator");
+    while (!sep && *s && (size = utf8_decode(s, &c), py_isspace(c))) s += size;
+    if (sep || *s) add_field(&fields, s, s + strlen(s));
+    return fields;
+}
+
+// The start of the code point that ends at `end`.
+static const char* step_back(const char* s, const char* end) {
+    do end--; while (end > s && ((unsigned char)*end & 0xC0) == 0x80);
+    return end;
+}
+
+static const char* skip_back(const char* s, const char* end, bool spaces) {
+    unsigned c;
+    while (end > s && (utf8_decode(step_back(s, end), &c), py_isspace(c) == spaces)) end = step_back(s, end);
+    return end;
+}
+
+multigen_fields_t multigen_str_rsplit(const char* s, const char* sep, long long max) {
+    multigen_fields_t fields = {0};
+    const char* end = s + strlen(s);
+    size_t n = sep ? strlen(sep) : 0;
+    if (sep && !n) mgen_raise(MGEN_ERROR_VALUE, "empty separator");
+    if (!sep) end = skip_back(s, end, true);
+    while (max < 0 || (long long)fields.count < max) {
+        const char* start = end;
+        if (sep) {
+            while (start > s && !((size_t)(end - start) >= n && memcmp(start, sep, n) == 0)) start--;
+            if ((size_t)(end - start) < n || memcmp(start, sep, n) != 0) break;
+            add_field(&fields, start + n, end);
+            end = start;
+        } else {
+            start = skip_back(s, end, false);
+            if (start == end) break;
+            add_field(&fields, start, end);
+            end = skip_back(s, start, true);
+        }
+    }
+    if (sep || end > s) add_field(&fields, s, end);
+    for (size_t i = 0; i < fields.count / 2; i++) {
+        multigen_field_t held = fields.items[i];
+        fields.items[i] = fields.items[fields.count - 1 - i];
+        fields.items[fields.count - 1 - i] = held;
+    }
+    return fields;
+}
+
+multigen_fields_t multigen_str_splitlines(const char* s, bool keep_ends) {
+    multigen_fields_t fields = {0};
+    const char* start = s;
+    unsigned c;
+    while (*s) {
+        const char* end = s;
+        s += utf8_decode(s, &c);
+        if (!((c >= 0x0A && c <= 0x0D) || (c >= 0x1C && c <= 0x1E) || c == 0x85 || c == 0x2028 || c == 0x2029)) continue;
+        if (c == '\r' && *s == '\n') s++;
+        add_field(&fields, start, keep_ends ? s : end);
+        start = s;
+    }
+    if (start != s) add_field(&fields, start, s);
+    return fields;
+}
+
+static const char* digits_end(const char* p) {
+    const char* start = p;
+    while (is_ascii_digit((unsigned char)*p) || (*p == '_' && p > start && is_ascii_digit((unsigned char)p[1]))) p++;
+    return p;
+}
+
+// The end of a decimal float at p, as Python's float() reads it, or NULL.
+static const char* float_end(const char* p) {
+    if (*p == '+' || *p == '-') p++;
+    static const char* const words[] = {"infinity", "inf", "nan"};
+    for (size_t i = 0; i < MGEN_COUNT(words); i++) {
+        size_t n = 0;
+        while (words[i][n] && (p[n] | 0x20) == words[i][n]) n++;
+        if (!words[i][n]) return p + n;
+    }
+    const char* whole = digits_end(p);
+    bool digits = whole > p;
+    p = whole;
+    if (*p == '.') {
+        const char* fraction = digits_end(++p);
+        digits = digits || fraction > p;
+        p = fraction;
+    }
+    if (!digits) return NULL;
+    if (*p == 'e' || *p == 'E') {
+        const char* exponent = p + 1;
+        if (*exponent == '+' || *exponent == '-') exponent++;
+        if (digits_end(exponent) > exponent) p = digits_end(exponent);
+    }
+    return p;
+}
+
+double multigen_str_to_float(const char* s) {
+    const char* start = skip_spaces(s);
+    const char* end = float_end(start);
+    if (!end || *skip_spaces(end)) {
+        stop_at_other_digits(s, "float");
+        multigen_sb_t sb = {0};
+        multigen_sb_puts(&sb, "could not convert string to float: ");
+        multigen_sb_str_repr(&sb, s);
+        char* message = multigen_sb_finish(&sb);
+        mgen_temps_add(message, NULL);
+        mgen_raise(MGEN_ERROR_VALUE, message);
+    }
+    char* text = dup_range(start, (size_t)(end - start));
+    char* to = text;
+    for (const char* from = text; *from; from++)
+        if (*from != '_') *to++ = *from;
+    *to = '\0';
+    double value = strtod(text, NULL);
+    free(text);
+    return value;
 }

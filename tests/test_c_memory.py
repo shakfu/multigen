@@ -483,6 +483,461 @@ if __name__ == "__main__":
     main()
 """
 
+# A doubly linked list whose links are None at the ends, and calls that raise on None.
+OPTIONAL = """
+class Best:
+    def __init__(self) -> None:
+        self.name: str | None = None
+        self.score: int | None = None
+        self.seen: list[int] | None = None
+
+
+def shorter(s: str) -> str | None:
+    return s[1:] if len(s) > 3 else None
+
+
+def step(best: Best, i: int, names: dict[int, str]) -> None:
+    name = shorter("name" + str(i % 50))
+    best.name = name
+    best.score = i if best.score is None else None
+    best.seen = [i, i + 1] if i % 2 == 0 else None
+    found = names.get(i % 3)
+    xs: list[str | None] = [name, found, None]
+    xs[0] = None
+    if found is not None and len(xs) == 9:
+        print(found)
+
+
+def main() -> None:
+    best: Best = Best()
+    names: dict[int, str] = {1: "one"}
+    for i in range(ITERATIONS):
+        step(best, i, names)
+    print(best.score is None)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+# Tuples in lists, as dict keys and set elements, and lists of tuples in a dict.
+TUPLES = """
+def ends(xs: list[int]) -> tuple[int, str]:
+    return xs[0], "n" + str(xs[-1])
+
+
+def step(i: int) -> int:
+    pairs = [ends([i, i + 1]), (i, "x")]
+    n, name = pairs[0]
+    seen: set[tuple[int, str]] = {(n, name), (i, name)}
+    seen.discard((i, "x"))
+    at: dict[tuple[int, str], int] = {(n, name): 1}
+    at[(n, name)] += 1
+    links: dict[str, list[tuple[str, int]]] = {name: [("a", 1)]}
+    links[name].append((name, n))
+    for a, b in sorted(links[name]):
+        n += b
+    return n + at.pop((i, name)) + len(seen)
+
+
+def main() -> None:
+    total = 0
+    for i in range(ITERATIONS):
+        total += step(i)
+    print(total > 0)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+# Sets that operators and methods make or change in place, copies, reversed lists and chosen strings.
+COMBINED = """
+class Seen:
+    def __init__(self) -> None:
+        self.names: set[str] = {"first name seen by the program", "b"}
+
+
+def step(seen: Seen, i: int) -> int:
+    word: str = "a name longer than twenty-two bytes " + str(i % 7)
+    old = seen.names.copy()
+    seen.names |= {word, "b"}
+    both = (old | {word}) & seen.names
+    seen.names ^= {word}
+    seen.names &= both - {"c"}
+    seen.names -= {word}
+    seen.names.update([word, "b"], old)
+    pairs = {(i, word)} | {(1, "x")}
+    pairs -= {(1, "x")}
+    row = [word, "b", max(word, "z")].copy()
+    total = len(pairs ^ {(2, "y")}) + len(min(row)) + len(max(both))
+    for name in reversed(row):
+        total += len(name)
+    for letter in reversed(word):
+        total += letter == "a"
+    return total + len("".join(reversed(word))) + len({word: row}.copy()) + int(both <= old)
+
+
+def main() -> None:
+    total: int = 0
+    seen = Seen()
+    for i in range(ITERATIONS):
+        total += step(seen, i)
+    print(total)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+HIERARCHY = """
+class Item:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.parts: list[Item] = []
+        self.owner: Item | None = None
+
+    def add(self, part: "Item") -> None:
+        part.owner = self
+        self.parts.append(part)
+
+    def cost(self) -> int:
+        return len(self.name)
+
+    def __str__(self) -> str:
+        return "item " + self.name
+
+
+class Box(Item):
+    def __init__(self, name: str, tags: list[str]) -> None:
+        super().__init__(name + " in a box with a long enough name")
+        self.tags = tags
+
+    def cost(self) -> int:
+        return super().cost() + sum([part.cost() for part in self.parts])
+
+    def __str__(self) -> str:
+        return "box of " + super().__str__() + self.tags[0]
+
+
+class Bad(Item):
+    def __init__(self, name: str) -> None:
+        super().__init__(name + " that is never finished")
+        raise ValueError(name)
+
+
+def make(i: int) -> Item:
+    if i % 3 == 0:
+        return Item("a" + str(i % 10))
+    return Box("b", ["tag" + str(i % 10)])
+
+
+def step(i: int) -> int:
+    box: Item = Box("outer", ["t"])
+    box.add(make(i))
+    box.add(Box("inner", ["u"]) if i % 2 == 0 else Item("plain"))
+    total = box.cost() + len(str(box)) + len(f"{make(i)}")
+    for part in box.parts:
+        if isinstance(part, Box):
+            total += len(part.tags[0])
+    try:
+        box.add(Bad("x"))
+    except ValueError as e:
+        total += len(str(e))
+    return total
+
+
+def main() -> None:
+    total: int = 0
+    for i in range(ITERATIONS):
+        total += step(i)
+    print(total)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+MEMBERS = """
+class Failure(Exception):
+    def __init__(self, name: str, tags: list[str]) -> None:
+        super().__init__("failed: " + name)
+        self.name = name
+        self.tags = tags
+
+
+class Item:
+    made: int = 0
+    recent: list[str] = []
+    last: "Item | None" = None
+    kind = "a kind with a name that needs the heap"
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        Item.made += 1
+        Item.last = self
+        Item.recent.append(name)
+        if len(Item.recent) > 5:
+            Item.recent = Item.recent[3:]
+
+    @property
+    def name(self) -> str:
+        return self._name + self.kind
+
+    @name.setter
+    def name(self, text: str) -> None:
+        self._name = text
+
+    @classmethod
+    def make(cls, i: int) -> "Item":
+        return cls("item " + str(i % 10))
+
+    def check(self, i: int) -> int:
+        if i % 2 == 0:
+            raise Failure(self.name, [self.name, "x"])
+        return len(self.name)
+
+
+class Special(Item):
+    kind = "special"
+
+
+def step(i: int) -> int:
+    item = Item.make(i) if i % 3 else Special.make(i)
+    item.name = item.name + "!"
+    try:
+        return item.check(i)
+    except Failure as e:
+        return len(e.name) + len(e.tags) + len(str(e))
+
+
+def main() -> None:
+    total: int = 0
+    for i in range(ITERATIONS):
+        total += step(i)
+    print(total, Item.made, len(Item.recent))
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+# Module variables that are replaced, finally blocks left in each way, and the str methods.
+CLEANUP = """
+from __future__ import annotations
+
+recent: list[str] = []
+names: dict[str, str] = {}
+label: str = ""
+
+
+class Node:
+    def __init__(self, name: str, after: Node | None) -> None:
+        self.name = name
+        self.after = after
+
+
+head: Node | None = None
+
+
+def visit(i: int) -> str:
+    global recent, label, head
+    text = "a name that needs the heap " + str(i % 7)
+    for k in range(4):
+        try:
+            if i % 4 == k:
+                continue
+            if i % 5 == 0:
+                raise ValueError(text)
+            if i % 5 == 1:
+                return text.title()
+        except ValueError as e:
+            label = str(e).center(60, "*")
+            if k == 2:
+                break
+        finally:
+            recent = recent[-3:] + [text]
+            head = Node(label, None if i % 3 else head)
+            names[text] = label
+    return text * 2
+
+
+def parse(i: int) -> float:
+    try:
+        return float("1." + str(i) + ("x" if i % 2 else ""))
+    except ValueError as e:
+        key, _, rest = str(e).rpartition(":")
+        return float(len(key.split(None, 2)) + len(rest.rjust(40)) + len("-".join(rest.splitlines())))
+
+
+def main() -> None:
+    total: float = 0.0
+    for i in range(ITERATIONS):
+        total += float(len(visit(i))) + parse(i)
+    print(total > 1.0, len(recent), len(names))
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+# Enum members as keys and defaults, constructors with a try, and a loop that is itself a statement of the module.
+MODULE = """
+import sys
+from enum import Enum, IntEnum, StrEnum
+
+
+class Kind(Enum):
+    NUM = "number"
+    WORD = "word"
+
+
+class Tone(StrEnum):
+    LOW = "a low tone that needs the heap"
+    TOP = "a top tone that needs the heap"
+
+
+class Rank(IntEnum):
+    ONE = 1
+    TWO = 2
+
+
+def leave(n: int) -> str:
+    try:
+        if n % 5 == 0:
+            sys.exit("the text of exit " + str(n))
+        return f"{Rank(n % 2 + 1)}" + max([Tone.LOW, Tone.TOP]).upper()
+    except SystemExit as e:
+        return str(e)
+
+
+class Token:
+    def __init__(self, text: str, kind: Kind = Kind.WORD) -> None:
+        self.text = text + " that needs the heap"
+        self.kind = kind
+        self.notes: list[str] = []
+        try:
+            self.number = int(text)
+            self.kind = Kind.NUM
+            if self.number % 3 == 0:
+                raise RuntimeError("three divides " + text)
+        except ValueError as e:
+            self.number = -1
+            self.notes.append(str(e))
+        finally:
+            self.notes.append(self.kind.value)
+
+
+counts: dict[Kind, int] = {}
+last: Token | None = None
+failed = 0
+for i in range(ITERATIONS):
+    text = str(i) if i % 2 else "w" + str(i)
+    try:
+        token = Token(text)
+    except RuntimeError as e:
+        failed += len(str(e)) // 10
+        continue
+    counts[token.kind] = counts.get(token.kind, 0) + 1
+    pair = (token.kind, i % 4)
+    if pair in {(Kind.NUM, 1), (Kind(token.kind.value), 2)}:
+        last = token
+    shown = f"{token.kind} {[k for k in Kind if k is not token.kind]}" + leave(i)
+
+
+def report() -> None:
+    print(counts, failed > 0, last is not None)
+
+
+report()
+print(shown)
+"""
+
+# Containers and instances used where a call or literal makes them, without a name.
+UNNAMED = """
+class Box:
+    def __init__(self, i: int) -> None:
+        self.names: list[str] = ["n" + str(i), "m" + str(i)]
+
+    def fresh(self) -> list[str]:
+        return self.names[0:]
+
+
+def boxes(i: int) -> list[Box]:
+    return [Box(i), Box(i + 1)]
+
+
+def table(i: int) -> dict[str, list[int]]:
+    return {"k" + str(i): [i, i + 1], "z": [i]}
+
+
+def step(i: int) -> int:
+    word: str = sorted(boxes(i)[1].fresh())[0]
+    row: list[int] = table(i)["z"]
+    kept: Box = boxes(i).pop()
+    kept.fresh().append(word + "!")
+    boxes(i)[0].names[1] += word
+    table(i)["z"][0] += len(word.split("m")[1])
+    table(i).update({word: [1]})
+    try:
+        row.append(table(i)[word][0])
+    except KeyError:
+        row.append([len(kept.names[0]), i][0])
+    for key, held in table(i).items():
+        row.append(len(key) + held[0:1][0])
+    return sum(row)
+
+
+def main() -> None:
+    total = 0
+    for i in range(ITERATIONS):
+        total += step(i)
+    print(total > 0)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+LINKED = """
+class Node:
+    def __init__(self, v: int, prev: "Node | None" = None) -> None:
+        self.v: int = v
+        self.prev: Node | None = prev
+        self.next: Node | None = None
+
+
+def build(n: int) -> Node:
+    head: Node = Node(0)
+    last: Node = head
+    for i in range(1, n):
+        last.next = Node(i, last)
+        last = last.next
+    return head
+
+
+def past_end(head: Node) -> int:
+    n: Node | None = head
+    while True:
+        n = n.next
+    return n.v
+
+
+def main() -> None:
+    total: int = 0
+    for i in range(1, ITERATIONS):
+        head: Node = build(4)
+        try:
+            total += past_end(head)
+        except Exception:
+            total += 1
+    print(total)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
 PEAK = (
     "import resource, subprocess, sys; "
     "subprocess.run([sys.argv[1]], stdout=subprocess.DEVNULL, check=True); "
@@ -508,8 +963,29 @@ def _peak(source: str, iterations: int, tmp_path: Path) -> int:
 @pytest.mark.skipif(sys.platform == "win32", reason="needs the resource module")
 @pytest.mark.parametrize(
     "source",
-    [TEMPORARIES, STRINGS, CONTAINERS, INSTANCES, METHODS, DICTS, SHARED, REMOVED, SHARED_LISTS, SHARED_DICTS, CYCLES],
-    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles".split(),
+    [
+        TEMPORARIES,
+        STRINGS,
+        CONTAINERS,
+        INSTANCES,
+        METHODS,
+        DICTS,
+        SHARED,
+        REMOVED,
+        SHARED_LISTS,
+        SHARED_DICTS,
+        CYCLES,
+        LINKED,
+        OPTIONAL,
+        TUPLES,
+        UNNAMED,
+        COMBINED,
+        HIERARCHY,
+        MEMBERS,
+        CLEANUP,
+        MODULE,
+    ],
+    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles linked optional tuples unnamed combined hierarchy members cleanup module".split(),
 )
 def test_memory_does_not_grow(source: str, tmp_path: Path) -> None:
     """Twenty times the iterations keeps the peak within 1.5 times; leaking 16 bytes each would not."""

@@ -67,6 +67,7 @@ try:
     from .frontend.python_constraints import PythonConstraintChecker
     from .frontend.static_profile import default_profile_name, get_profile
     from .frontend.static_validation import StaticValidator
+    from .frontend.subset_validator import FORM_CLASS_MEMBER, FORM_REPEAT
     from .frontend.verifiers.theorem_prover import ProofStatus
 
     FRONTEND_AVAILABLE = True
@@ -269,7 +270,8 @@ class MultiGenPipeline:
             # rather than midway through a conversion.
             self.static_validator = StaticValidator(get_profile(self.config.validation_profile))
             # Note: constraint_checker deprecated in v0.1.64 (replaced by PythonConstraintChecker + backend-specific checkers)
-            self.ast_analyzer = ASTAnalyzer()
+            permitted = get_profile(self.config.validation_profile).permitted_forms
+            self.ast_analyzer = ASTAnalyzer(FORM_CLASS_MEMBER in permitted)
 
             # Advanced static analysis components
             self.static_analyzer = StaticAnalyzer()
@@ -706,7 +708,10 @@ class MultiGenPipeline:
                 self.log.debug(f"Immutability analysis completed for {len(immutability_results)} functions")
 
                 # Python constraint checking (uses immutability results)
-                python_constraint_checker = PythonConstraintChecker(immutability_results=immutability_results)
+                python_constraint_checker = PythonConstraintChecker(
+                    immutability_results=immutability_results,
+                    repeats=FORM_REPEAT in get_profile(self.config.validation_profile).permitted_forms,
+                )
                 constraint_violations = python_constraint_checker.check_code(source_code)
                 advanced_analysis["python_constraints"] = constraint_violations
 

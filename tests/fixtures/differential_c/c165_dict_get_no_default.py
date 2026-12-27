@@ -1,4 +1,4 @@
-"""C165: dict.get(key) without a default is refused; it returns None, which an int cannot hold."""
+"""C165: dict.get(key) without a default returns None for a missing key."""
 
 
 def main() -> int:

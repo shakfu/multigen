@@ -1,4 +1,4 @@
-"""C73: a module-level statement other than a constant is refused, not dropped."""
+"""C73: a module-level statement runs before main()."""
 
 print("loaded")
 

@@ -10,6 +10,9 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Iterator
 
+from .module_state import STATICS_CLASS
+from .string_methods import RESULTS
+
 # Builtins that only compute a value. A module function of the same name replaces them.
 _PURE_BUILTINS = frozenset(
     {
@@ -25,6 +28,7 @@ _PURE_BUILTINS = frozenset(
         "min",
         "ord",
         "range",
+        "repr",
         "round",
         "set",
         "sorted",
@@ -32,23 +36,23 @@ _PURE_BUILTINS = frozenset(
         "sum",
     }
 )
-_PURE_STR_METHODS = frozenset(
+_PURE_STR_METHODS = frozenset({*RESULTS, "join"})
+_PURE_CONTAINER_METHODS = frozenset(
     {
-        "count",
-        "endswith",
-        "find",
-        "join",
-        "lower",
-        "lstrip",
-        "replace",
-        "rstrip",
-        "split",
-        "startswith",
-        "strip",
-        "upper",
+        "copy",
+        "difference",
+        "get",
+        "intersection",
+        "isdisjoint",
+        "issubset",
+        "issuperset",
+        "items",
+        "keys",
+        "symmetric_difference",
+        "union",
+        "values",
     }
 )
-_PURE_DICT_METHODS = frozenset({"get", "items", "keys", "values"})
 _PURE_MODULES = frozenset({"math"})
 
 
@@ -59,7 +63,8 @@ class EffectAnalysis:
         """Find the module's effect-free callables; without `output`, printing is no effect."""
         self._pure_builtins = _PURE_BUILTINS if output else _PURE_BUILTINS | {"print"}
         self._functions = {s.name: s for s in module.body if isinstance(s, ast.FunctionDef)}
-        self._classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+        # The constructor of mgen_statics runs the module's statements, and nothing calls it but main().
+        self._classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef) and s.name != STATICS_CLASS}
         # Methods are looked up by name alone, so a name is effect-free only if every class's method is.
         self._methods: dict[str, list[ast.FunctionDef]] = {}
         for cls in self._classes.values():
@@ -94,6 +99,13 @@ class EffectAnalysis:
         """Report whether a class of the module defines a method of this name."""
         return name in self._methods
 
+    def is_defined(self, call: ast.Call) -> bool:
+        """Report whether a call names a function, class or method of the module."""
+        func = call.func
+        if isinstance(func, ast.Attribute):
+            return self.is_method(func.attr)
+        return isinstance(func, ast.Name) and func.id in {*self._functions, *self._classes}
+
     def _callables(self) -> Iterator[tuple[str, ast.FunctionDef]]:
         yield from self._functions.items()
         for name, methods in self._methods.items():
@@ -118,6 +130,8 @@ class EffectAnalysis:
     def _call_has_effects(self, call: ast.Call, is_str: Callable[[ast.expr], bool] | None) -> bool:
         func = call.func
         if isinstance(func, ast.Name):
+            if func.id.startswith("mgen_"):
+                return False  # Generated classes and helpers only build, read or compare a value.
             if func.id in self._classes:
                 return ".__init__" in self._impure
             if func.id in self._functions:
@@ -129,7 +143,7 @@ class EffectAnalysis:
             return False
         if func.attr in self._methods:
             return f".{func.attr}" in self._impure
-        # Without the receiver's type, these names belong to str and dict only, whose methods change nothing.
-        if func.attr in _PURE_STR_METHODS | _PURE_DICT_METHODS:
+        # Without the receiver's type, these names belong to str and the containers only, whose methods change nothing.
+        if func.attr in _PURE_STR_METHODS | _PURE_CONTAINER_METHODS:
             return False
         return is_str is None or not is_str(func.value)

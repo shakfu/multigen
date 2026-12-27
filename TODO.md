@@ -12,7 +12,7 @@
 
 - [ ] **LLVM negative list indices raise IndexError.** The runtime takes `size_t` indices, so `xs[i]` with `i = -1` is out of range instead of the last element. C, C++, Rust and Go count from the end.
 
-- [ ] **`try/else`, `finally`, `except ... as e`, and other exception names are refused.** No backend translated them correctly: `else` ran under the handlers, `finally` was skipped on an unmatched exception or a return. C now translates `else`, `except (A, B)` and `as e`, and only the `c` profile permits them (`permitted_forms`). `finally` remains refused everywhere.
+- [ ] **`try/else`, `finally`, `except ... as e`, and other exception names are refused.** No backend translated them correctly: `else` ran under the handlers, `finally` was skipped on an unmatched exception or a return. C now translates `else`, `finally`, `except (A, B)` and `as e`, and only the `c` profile permits them (`permitted_forms`).
 
 - [ ] **Integer overflow contract: only C conforms.** The contract (`docs/dev/semantic-contracts.md`): `int` is 64-bit, and a result beyond it stops the program with exit status 1, uncatchable. C++ raises only in `**` and wraps elsewhere (undefined behaviour); Rust panics or wraps by build profile; Go, Haskell, OCaml and LLVM wrap.
 
@@ -54,7 +54,7 @@
 
 - [ ] **The validator still admits shapes some converters cannot build**: C++ comprehensions inside class methods emit `[](x)` lambdas; Rust's non-`.items()` tuple-target comprehension path emits unbound names (unreachable through the validator).
 
-- [ ] **`Enum` members are silently discarded by six backends** at the emitter level (C, C++, Go, Haskell, OCaml, Rust, TypeScript emit an empty type). The validator blocks enums upstream, so this is reachable only through direct emitter use.
+- [ ] **`Enum` members are silently discarded by six backends** at the emitter level (C++, Go, Haskell, OCaml, Rust, TypeScript emit an empty type). The validator blocks enums upstream, so this is reachable only through direct emitter use.
 
 - [ ] **Haskell refuses `try`/`except` and `with`.** `catch` and `bracket` run in IO, and the forms the converter emitted did not build in pure functions or in `main`. Supporting them needs variables assigned in the body to stay visible after it, and a typed `fromException` per handler.
 
@@ -66,21 +66,19 @@ Each form below is refused with a diagnostic, so none gives a wrong answer. They
 
 - [ ] **C dicts hold `int`, `float`, `bool`, `str`, class instances, or lists of the first four.** A dict of dicts or of sets is refused (`c223`), as are `bool` keys.
 
-- [ ] **C refuses `get(k)` without a default (`c165`) and `popitem`.**
+- [ ] **C refuses `popitem`, and `get(k)` without a default on a dict that no annotation in the program types (`c297`).**
 
-- [ ] **C refuses a comprehension over a set whose result may depend on the set's order**: a dict comprehension; a list comprehension or `list(s)`, unless `sorted`, `sum`, `min`, `max` or `len` consumes it; float elements in the first four (`c264`); and an element that may raise, if the module has a `try` (`c263`). `any()` and `all()` over a set refuse any condition that may raise (`c258`). `sorted`, `min` and `max` of a set with `key=` are refused, because equal keys keep the set's order (`c271`, `c277`).
+- [ ] **C refuses a comprehension over a set whose result may depend on the set's order**: a dict comprehension; a list comprehension or `list(s)`, unless `sorted`, `sum`, `min`, `max` or `len` consumes it; float elements in the first four (`c264`); and an element that may raise, if the module has a `try` (`c263`). `any()` and `all()` over a set refuse any condition that may raise (`c258`). `sorted`, `min` and `max` of a set with `key=` are refused, because equal keys keep the set's order (`c271`, `c277`), unless the key includes the element itself, as in `key=lambda w: (len(w), w)` (`c285`).
 
 - [ ] **C refuses `--prefer container_mode=generated`.** Its templates fell behind the converter: list, dict and set programs failed to build. Support needs the templates brought level with the runtime containers, and tests that build in this mode.
 
-- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: `Node | None` and `Optional[Node]`; a sort key that is a tuple or changes an object (`c272`); `default=` of `min` and `max`; `del xs[i:j]`; `str.index`, `title`, `center`, `isdigit` and other predicates; `float(str)`; `super()` and inheritance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); a `for` loop over a `str` literal, concatenation or f-string (the shared validator refuses it); `min`/`max` of a `list[str]`; a `for` loop over a generator function's call; `in`, `index`, `count` and `remove` on a list of instances, which need `==`; `Callable` parameters; sets of instances and containers of NamedTuples (`c194`, `c196`).
+- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: chained comparisons such as `1 <= x <= 5`; unions other than `T | None` (`c296`); `is` between two values that may be None (`c295`), and `None in xs`; a mutable or computed default value (`c282`); `except AttributeError`; a tuple slice, `+`, variable index or starred target (`c308`, `c314`, `c315`), and `tuple[int, ...]` (`c310`); a sort key that changes an object (`c272`), or a tuple key that prints (`c286`); `default=` of `min` and `max`; `del xs[i:j]`; `xs *= n`; an override that adds parameters (`c350`), two base classes (`c349`), `IntEnum` and the other enum kinds (`c407`), `sys.exit` anywhere but at the end of the module, `len(x)` and `<` of an instance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); a `for` loop over a concatenation or a set operator (the shared validator refuses it); `|` of dicts; `s.pop()` of a set; `reversed()` that is kept, or of a dict (`c328`); `n + (a < b)`; a `for` loop over a generator function's call; `in`, `index`, `count` and `remove` on a list of instances, which need `==`; a `for` loop over a set of tuples that reads them, unless over `sorted()`; `Callable` parameters; sets of instances and containers of NamedTuples (`c194`, `c196`).
 
-- [ ] **C refuses `str * int`, `==` of nested lists, dicts and sets, `<` of lists, indexing a literal or a call's result, and dict comprehensions with float keys** (`c147`, `c150`, `c156`, `c157`, `c210`). Each failed to build before it was refused.
+- [ ] **C refuses `==` of nested lists and of dicts, `<` of lists, and dict comprehensions with float keys** (`c156`, `c210`). Each failed to build before it was refused.
 
 - [ ] **C reads a bare `list`, `dict` or `set` annotation as holding `int`** unless a literal value, or for a dict a store, gives the type (`c158`, `c214`). A non-int element is refused with a hint to name the element type (`c159`). Inferring the element type from appends, arguments and returns would accept more programs.
 
-- [ ] **C refuses set operators, `list * int` and `list.copy()`.** They were emitted as C arithmetic on structs or as unknown calls, so they never built. Set operators and `list * int` are now refused (`c74`).
-
-- [ ] **C module constants are scalars only.** `int`, `float`, `bool` and `str` constants are folded and declared; a module-level list, dict or call result is refused. Containers need an initializer that runs before `main`.
+- [ ] **C `int(s)` and `float(s)` accept ASCII digits only.** CPython reads other decimal digits, such as Arabic-Indic ones. The program stops on them (`c397`).
 
 ## Low
 
@@ -90,7 +88,7 @@ Each form below is refused with a diagnostic, so none gives a wrong answer. They
 
 - [ ] **`make test-benchmark` invokes `tests/benchmarks.py`, which does not exist.**
 
-- [ ] **`ASTAnalyzer` reports Enum members as undeclared globals** (`Global variable 'IDLE' used without type annotation declaration`).
+- [ ] **`ASTAnalyzer` reports Enum members as undeclared globals** (`Global variable 'IDLE' used without type annotation declaration`), for backends other than C.
 
 - [ ] **`BoundsChecker.analyze` finds nothing when given a Module node** -- it reports "Analyzed 0 memory regions" and misses even `a[5]` on a 3-element list. It works when handed a `FunctionDef`, which is what the pipeline passes.
 

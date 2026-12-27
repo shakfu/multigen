@@ -271,13 +271,13 @@ def test_strip_error() -> str:
             self.converter.convert_code(python_code)
 
     def test_split_too_many_arguments_error(self):
-        """Test error when split() is called with too many arguments."""
+        """Test error when split() is given a str for maxsplit."""
         python_code = """
 def test_split_error() -> str:
     text: str = "hello"
     return text.split(",", "extra")
 """
-        with pytest.raises(UnsupportedFeatureError, match="str.split\\(\\) takes at most one argument"):
+        with pytest.raises(UnsupportedFeatureError, match="str.split\\(\\): an argument has a type"):
             self.converter.convert_code(python_code)
 
     def test_unsupported_string_method_error(self):
@@ -285,9 +285,9 @@ def test_split_error() -> str:
         python_code = """
 def test_unsupported() -> str:
     text: str = "hello"
-    return text.capitalize()
+    return text.casefold()
 """
-        with pytest.raises(UnsupportedFeatureError, match="Unsupported string method: capitalize"):
+        with pytest.raises(UnsupportedFeatureError, match="Unsupported string method: casefold"):
             self.converter.convert_code(python_code)
 
 

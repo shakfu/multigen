@@ -1,4 +1,4 @@
-"""C150: indexing a list literal is refused; C emitted a C array index on a struct."""
+"""C150: indexing a list literal; C emitted a C array index on a struct."""
 
 
 def main() -> int:

@@ -145,8 +145,11 @@ class AnalysisResult:
 class ASTAnalyzer(ast.NodeVisitor):
     """Enhanced AST analyzer for static Python code analysis."""
 
-    def __init__(self) -> None:
+    def __init__(self, class_attributes: bool = False) -> None:
+        """With `class_attributes`, a class body or the module may bind a name without an annotation."""
         self.log = log.config(self.__class__.__name__)
+        self.class_attributes = class_attributes
+        self.in_class: frozenset[int] = frozenset()
         self.result = AnalysisResult()
         self.current_function: Optional[str] = None
         self.current_scope = "global"
@@ -165,6 +168,9 @@ class ASTAnalyzer(ast.NodeVisitor):
         try:
             tree = ast.parse(source_code)
             self.receivers = receiver_arg_ids(tree)
+            if self.class_attributes:
+                classes = (n for n in ast.walk(tree) if isinstance(n, (ast.ClassDef, ast.Module)))
+                self.in_class = frozenset(id(stmt) for node in classes for stmt in node.body)
             self.visit(tree)
             self._finalize_analysis()
             return self.result
@@ -258,6 +264,9 @@ class ASTAnalyzer(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         """Analyze regular assignments."""
         self.node_types[node] = NodeType.ASSIGNMENT
+        if id(node) in self.in_class or (self.class_attributes and not self.current_function):
+            self.generic_visit(node)
+            return
 
         for target in node.targets:
             if isinstance(target, ast.Name):

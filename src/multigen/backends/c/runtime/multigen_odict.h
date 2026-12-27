@@ -12,7 +12,8 @@
  *   #define MGEN_ODICT_V int
  *   #include "multigen_odict.h"
  *
- * A map that owns its values also defines MGEN_ODICT_COPY(v) and MGEN_ODICT_DROP(v).
+ * A map that owns its values also defines MGEN_ODICT_COPY(v) and MGEN_ODICT_DROP(v), and one that owns its keys
+ * MGEN_ODICT_KEY_COPY(k) and MGEN_ODICT_KEY_DROP(k). The index only borrows the keys of the entries.
  *
  * No include guard: each inclusion declares one map type.
  */
@@ -31,6 +32,11 @@
 #ifndef MGEN_ODICT_COPY
 #define MGEN_ODICT_COPY(v) (v)
 #define MGEN_ODICT_DROP(v) ((void)0)
+#endif
+
+#ifndef MGEN_ODICT_KEY_COPY
+#define MGEN_ODICT_KEY_COPY(k) (k)
+#define MGEN_ODICT_KEY_DROP(k) ((void)0)
 #endif
 
 #define MGEN_ODICT_M(name) MGEN_ODICT_JOIN(MGEN_ODICT_T, name)
@@ -93,7 +99,7 @@ static inline MGEN_ODICT_M(_value)* MGEN_ODICT_M(_insert_or_assign)(MGEN_ODICT_T
         self->data = data;
         self->capacity = capacity;
     }
-    self->data[self->size].first = key;
+    self->data[self->size].first = MGEN_ODICT_KEY_COPY(key);
     self->data[self->size].second = value;
     return &self->data[self->size++];
 }
@@ -122,6 +128,7 @@ static inline bool MGEN_ODICT_M(_erase)(MGEN_ODICT_T* self, MGEN_ODICT_K key) {
     intptr_t at = slot->second;
     MGEN_ODICT_DROP(self->data[at].second);
     MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _erase)(&self->index, key);
+    MGEN_ODICT_KEY_DROP(self->data[at].first);
     self->size--;
     self->removals++;
     for (; at < self->size; at++) {
@@ -132,14 +139,20 @@ static inline bool MGEN_ODICT_M(_erase)(MGEN_ODICT_T* self, MGEN_ODICT_K key) {
 }
 
 static inline void MGEN_ODICT_M(_clear)(MGEN_ODICT_T* self) {
-    for (intptr_t at = 0; at < self->size; at++) MGEN_ODICT_DROP(self->data[at].second);
+    for (intptr_t at = 0; at < self->size; at++) {
+        MGEN_ODICT_DROP(self->data[at].second);
+        MGEN_ODICT_KEY_DROP(self->data[at].first);
+    }
     MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _clear)(&self->index);
     self->size = 0;
     self->removals++;
 }
 
 static inline void MGEN_ODICT_M(_drop)(MGEN_ODICT_T* self) {
-    for (intptr_t at = 0; at < self->size; at++) MGEN_ODICT_DROP(self->data[at].second);
+    for (intptr_t at = 0; at < self->size; at++) {
+        MGEN_ODICT_DROP(self->data[at].second);
+        MGEN_ODICT_KEY_DROP(self->data[at].first);
+    }
     MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _drop)(&self->index);
     free(self->data);
     memset(self, 0, sizeof *self);
@@ -152,3 +165,5 @@ static inline void MGEN_ODICT_M(_drop)(MGEN_ODICT_T* self) {
 #undef MGEN_ODICT_V
 #undef MGEN_ODICT_COPY
 #undef MGEN_ODICT_DROP
+#undef MGEN_ODICT_KEY_COPY
+#undef MGEN_ODICT_KEY_DROP

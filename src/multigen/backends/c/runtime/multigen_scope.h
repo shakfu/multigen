@@ -118,6 +118,16 @@ static inline void* mgen_temp_hold(void* object) {
     return mgen_temp_own(mgen_retain(object));
 }
 
+/* An instance whose field or method is about to be used: None raises AttributeError. */
+#define MGEN_SOME(object, attribute) MGEN_SOME_OR(object, mgen_raise_none(attribute))
+
+/* The same, where None runs another failure. */
+#define MGEN_SOME_OR(object, failure) ({ \
+    __auto_type __mgen_some = (object); \
+    if (!__mgen_some) failure; \
+    __mgen_some; \
+})
+
 /* Store an instance pointer. The value comes first: it may move the slot, or be reached through the old one. */
 #define MGEN_SET(slot, value) do { \
     void* __mgen_new = (value); \
@@ -216,6 +226,13 @@ static inline void mgen_check_set_size(ptrdiff_t now, ptrdiff_t before) {
         for (const char* word; (word = multigen_str_split_next(&text, sep, &size));) \
             vec_cstr_push(&words, cstr_from_n(word, (isize)size)); \
         return vec_cstr_box(words); \
+    } \
+    static inline vec_cstr* multigen_fields_list(multigen_fields_t fields) { \
+        vec_cstr words = {0}; \
+        for (size_t i = 0; i < fields.count; i++) \
+            vec_cstr_push(&words, cstr_from_n(fields.items[i].start, (isize)fields.items[i].size)); \
+        free(fields.items); \
+        return vec_cstr_box(words); \
     }
 
 /* Every runtime function that returns a new string. A macro does not expand inside its own expansion. */
@@ -226,17 +243,27 @@ static inline void mgen_check_set_size(ptrdiff_t now, ptrdiff_t before) {
 #define multigen_pyformat_str(...) mgen_temp_str(multigen_pyformat_str(__VA_ARGS__))
 #define multigen_sb_finish(...) mgen_temp_str(multigen_sb_finish(__VA_ARGS__))
 #define multigen_sprintf_string(...) mgen_temp_str(multigen_sprintf_string(__VA_ARGS__))
+#define multigen_str_capitalize(...) mgen_temp_str(multigen_str_capitalize(__VA_ARGS__))
+#define multigen_str_center(...) mgen_temp_str(multigen_str_center(__VA_ARGS__))
 #define multigen_str_char_at(...) mgen_temp_str(multigen_str_char_at(__VA_ARGS__))
 #define multigen_str_concat(...) mgen_temp_str(multigen_str_concat(__VA_ARGS__))
 #define multigen_str_index(...) mgen_temp_str(multigen_str_index(__VA_ARGS__))
+#define multigen_str_ljust(...) mgen_temp_str(multigen_str_ljust(__VA_ARGS__))
 #define multigen_str_join(...) mgen_temp_str(multigen_str_join(__VA_ARGS__))
 #define multigen_str_lower(...) mgen_temp_str(multigen_str_lower(__VA_ARGS__))
 #define multigen_str_lstrip(...) mgen_temp_str(multigen_str_lstrip(__VA_ARGS__))
 #define multigen_str_lstrip_chars(...) mgen_temp_str(multigen_str_lstrip_chars(__VA_ARGS__))
+#define multigen_str_removeprefix(...) mgen_temp_str(multigen_str_removeprefix(__VA_ARGS__))
+#define multigen_str_removesuffix(...) mgen_temp_str(multigen_str_removesuffix(__VA_ARGS__))
+#define multigen_str_repeat(...) mgen_temp_str(multigen_str_repeat(__VA_ARGS__))
 #define multigen_str_replace(...) mgen_temp_str(multigen_str_replace(__VA_ARGS__))
 #define multigen_str_replace_count(...) mgen_temp_str(multigen_str_replace_count(__VA_ARGS__))
+#define multigen_str_rjust(...) mgen_temp_str(multigen_str_rjust(__VA_ARGS__))
 #define multigen_str_rstrip(...) mgen_temp_str(multigen_str_rstrip(__VA_ARGS__))
 #define multigen_str_rstrip_chars(...) mgen_temp_str(multigen_str_rstrip_chars(__VA_ARGS__))
+#define multigen_str_swapcase(...) mgen_temp_str(multigen_str_swapcase(__VA_ARGS__))
+#define multigen_str_title(...) mgen_temp_str(multigen_str_title(__VA_ARGS__))
+#define multigen_str_zfill(...) mgen_temp_str(multigen_str_zfill(__VA_ARGS__))
 #define multigen_str_slice(...) mgen_temp_str(multigen_str_slice(__VA_ARGS__))
 #define multigen_str_slice_step(...) mgen_temp_str(multigen_str_slice_step(__VA_ARGS__))
 #define multigen_str_strip(...) mgen_temp_str(multigen_str_strip(__VA_ARGS__))

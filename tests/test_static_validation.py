@@ -236,11 +236,11 @@ def test_exception_forms(body, valid):
         ("try:\n    pass\nexcept (ValueError, KeyError):\n    pass\n", True),
         ("try:\n    pass\nexcept (ValueError, OSError):\n    pass\n", False),
         ("try:\n    pass\nexcept (ValueError, KeyError) as e:\n    pass\n", True),
-        ("try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\nfinally:\n    pass\n", False),
+        ("try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\nfinally:\n    pass\n", True),
     ],
 )
 def test_c_profile_permits_its_exception_forms(body, valid):
-    """The c profile accepts try/else, tuple handlers and `as e`; the other refusals stand."""
+    """The c profile accepts try/else, finally, tuple handlers and `as e`; the other refusals stand."""
     from multigen.frontend.static_profile import get_profile
 
     code = "def f() -> None:\n" + "".join(f"    {line}\n" for line in body.splitlines())

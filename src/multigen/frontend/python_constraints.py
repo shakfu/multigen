@@ -49,15 +49,17 @@ class PythonConstraintChecker:
     regardless of target backend.
     """
 
-    def __init__(self, immutability_results: Optional[dict[str, Any]] = None):
+    def __init__(self, immutability_results: Optional[dict[str, Any]] = None, repeats: bool = False):
         """Initialize checker.
 
         Args:
             immutability_results: Optional immutability analysis results from pipeline
+            repeats: Accept `str * int` and `list * int`
         """
         self.violations: list[PythonConstraintViolation] = []
         self.type_engine = TypeInferenceEngine()
         self.immutability_results = immutability_results or {}
+        self.repeats = repeats
 
     def check_code(self, source_code: str) -> list[PythonConstraintViolation]:
         """Validate Python code for safety and quality.
@@ -372,11 +374,11 @@ class PythonConstraintChecker:
         """Check if types are incompatible for given operation."""
         # int + str is incompatible
         if (type1 == "int" and type2 == "str") or (type1 == "str" and type2 == "int"):
-            if isinstance(op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            if isinstance(op, (ast.Add, ast.Sub, ast.Div)) or (isinstance(op, ast.Mult) and not self.repeats):
                 return True
 
         # list + int is incompatible
         if (type1 == "list" and type2 in ["int", "float"]) or (type2 == "list" and type1 in ["int", "float"]):
-            return True
+            return not (self.repeats and isinstance(op, ast.Mult) and "int" in (type1, type2))
 
         return False

@@ -16,6 +16,53 @@ if TYPE_CHECKING:
     from typing import Callable
 
 
+# Methods whose C function is multigen_str_<name>: the C type of the result, the types of the arguments
+# (s: str, i: int, b: bool), and the C code of each argument that may be left out.
+_METHODS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    **{name: ("char*", "", ()) for name in ("capitalize", "swapcase", "title")},
+    **{name: ("char*", "is", ('" "',)) for name in ("center", "ljust", "rjust")},
+    **{name: ("char*", "s", ()) for name in ("removeprefix", "removesuffix")},
+    "zfill": ("char*", "i", ()),
+    **{
+        f"is{kind}": ("bool", "", ())
+        for kind in ("alnum", "alpha", "ascii", "decimal", "digit", "lower", "numeric", "space", "title", "upper")
+    },
+    **{name: ("int", "sii", ("0", "LLONG_MAX")) for name in ("index", "rfind", "rindex")},
+    "split": ("vec_cstr", "si", ("NULL", "-1")),
+    "rsplit": ("vec_cstr", "si", ("NULL", "-1")),
+    "splitlines": ("vec_cstr", "b", ("false",)),
+}
+_ARGUMENT_TYPES = {"s": "char*", "i": "int", "b": "bool"}
+
+# The C type of each str method's result.
+RESULTS: dict[str, str] = {
+    **{name: result for name, (result, _, _) in _METHODS.items()},
+    **{name: "char*" for name in ("lower", "lstrip", "replace", "rstrip", "strip", "upper")},
+    **{"endswith": "bool", "startswith": "bool", "count": "int", "find": "int"},
+}
+# str methods that never raise; split() does, on an empty separator.
+SAFE_METHODS = frozenset(RESULTS) - {"center", "index", "ljust", "rindex", "rjust", "rsplit", "split"}
+
+
+def convert_method(obj: str, name: str, given: list[tuple[str, str]]) -> str | None:
+    """Return the call of a method in _METHODS, given its arguments' C code and types; None for any other method."""
+    if name not in _METHODS:
+        return None
+    result, takes, defaults = _METHODS[name]
+    if not len(takes) - len(defaults) <= len(given) <= len(takes):
+        raise UnsupportedFeatureError(f"str.{name}() takes {len(takes) - len(defaults)} to {len(takes)} arguments")
+    for (_, c_type), wanted in zip(given, takes):
+        if c_type != _ARGUMENT_TYPES[wanted] and (c_type, wanted) != ("bool", "i"):
+            raise UnsupportedFeatureError(f"str.{name}(): an argument has a type that is not supported here")
+    if name == "split" and len(given) < 2:
+        return f"multigen_str_split({obj}, {given[0][0] if given else 'NULL'})"
+    missing = len(takes) - len(given)
+    args = [code for code, _ in given] + list(defaults[len(defaults) - missing :] if missing else ())
+    function = "multigen_str_" + {"index": "index_of", "split": "split_max"}.get(name, name)
+    call = f"{function}({', '.join([obj, *args])})"
+    return f"multigen_fields_list({call})" if result == "vec_cstr" else call
+
+
 class CStringMethodConverter:
     """Handles conversion of Python string methods to C code.
 
@@ -113,14 +160,6 @@ class CStringMethodConverter:
             if len(args) != 1:
                 raise UnsupportedFeatureError(f"str.{method_name}() takes one str argument here")
             return f"multigen_str_{method_name}({obj}, {args[0]})"
-
-        elif method_name == "split":
-            if len(args) == 0:
-                return f"multigen_str_split({obj}, NULL)"
-            elif len(args) == 1:
-                return f"multigen_str_split({obj}, {args[0]})"
-            else:
-                raise UnsupportedFeatureError("str.split() takes at most one argument")
 
         else:
             raise UnsupportedFeatureError(f"Unsupported string method: {method_name}")

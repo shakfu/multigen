@@ -30,14 +30,25 @@ from typing import Any, Optional
 from .capability_probes import BASELINE, PROBES
 from .static_profile import DEFAULT_CONFIDENCE_THRESHOLD, StaticProfile
 from .subset_validator import (
+    FORM_ABSTRACT_METHOD,
+    FORM_CLASS_MEMBER,
     FORM_DELETE_ITEM,
+    FORM_ENUM,
     FORM_EXCEPT_AS,
     FORM_EXCEPT_TUPLE,
+    FORM_EXCEPTION_CLASS,
+    FORM_EXIT,
+    FORM_GLOBAL,
+    FORM_INSTANCE_FIELD,
     FORM_LOOP_OVER_CALL,
     FORM_LOOP_OVER_ELEMENT,
     FORM_NEGATIVE_INDEX,
+    FORM_OPTIONAL,
+    FORM_REPEAT,
     FORM_SORT_KEY,
     FORM_TRY_ELSE,
+    FORM_TRY_FINALLY,
+    FORM_TUPLE,
 )
 
 MATRIX_PATH = Path(__file__).with_name("backend_capabilities.json")
@@ -68,14 +79,25 @@ UNUSABLE_RUN = frozenset({MISMATCH, BUILD_FAILED, CRASHED, HANGS})
 PERMITTED_FORMS: dict[str, frozenset[str]] = {
     "c": frozenset(
         {
+            FORM_ABSTRACT_METHOD,
+            FORM_CLASS_MEMBER,
+            FORM_EXCEPTION_CLASS,
             FORM_TRY_ELSE,
+            FORM_TRY_FINALLY,
             FORM_EXCEPT_TUPLE,
             FORM_EXCEPT_AS,
             FORM_DELETE_ITEM,
+            FORM_ENUM,
+            FORM_EXIT,
+            FORM_GLOBAL,
+            FORM_INSTANCE_FIELD,
             FORM_LOOP_OVER_CALL,
             FORM_LOOP_OVER_ELEMENT,
             FORM_NEGATIVE_INDEX,
+            FORM_OPTIONAL,
+            FORM_REPEAT,
             FORM_SORT_KEY,
+            FORM_TUPLE,
         }
     ),
 }

@@ -74,7 +74,7 @@ Seven probes cover constructs with no C differential fixture. They ran through
 | `with open(...)` then `f.write`, `g.read()` | accepts | build fails: `f_write`, `g_read` undeclared. Fixed. |
 | `set[str]` with `add` and `in` | accepts | build fails: elements typed `set_int_key`. Fixed. |
 | `str.startswith` | accepts | generation refuses: unsupported string method |
-| `class Dog(Animal)` with `super().__init__` | accepts | generation refuses: `super()` |
+| `class Dog(Animal)` with `super().__init__` | accepts | generation refuses: `super()`. Fixed: single inheritance works. |
 | `yield`, `yield from` | rejects | `portable` accepts; build fails: `vec_int_get` undeclared |
 | `sum(x * x for x in range(5))` | rejects | generation refuses: `sum()` takes a list variable |
 
@@ -100,9 +100,16 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - `upper()`/`lower()`: fixed with tables generated from CPython (`c23_str_case_mapping`).
 - ~~`print()` of containers printed an address.~~ Lists and dicts print their repr (`c161`, `c162`);
   so do `str()` and f-strings of them (`c166`). Sets stay refused, as their order is not reproduced (`c163`).
-- `str.startswith` and the other missing string methods: list the gaps against
-  the methods `supported_syntax.md` names.
-- Inheritance and `super()`: the validator accepts them, so either support or refuse them.
+- ~~Missing string methods, `float(str)`, `str * int`, `list * int`.~~ Fixed (`c394` to `c396`, `c147`).
+- ~~Module-level containers and `global`.~~ Fixed (`c381`-`c386`); a value that needs a later name is refused (`c387`, `c389`).
+- ~~Module-level statements and the guard's body.~~ Fixed (`c73`, `c388`, `c390`, `c398`-`c400`, `c405`; refused: `c406`).
+- ~~`try` in an `__init__`.~~ Fixed (`c401`, `c408`).
+- ~~`Enum`.~~ Fixed (`c403`, `c404`), as are `IntEnum`, `StrEnum`, `(int, Enum)` and `(str, Enum)` (`c407`, `c412`, `c413`,
+  `c417`, `c418`; refused: `c414`, `c419`). `Flag` is refused.
+- ~~`sys.exit` inside a function.~~ Fixed (`c409`-`c411`; refused: `c416`).
+- ~~`try/finally`.~~ Fixed (`c391`-`c393`).
+- ~~Inheritance and `super()`.~~ Fixed for one base class (`c330`-`c348`, `c358`); other forms are refused (`c349`-`c357`). An instance's
+  destroy function identifies its class, so overriding and `isinstance` need no new field.
 - ~~`sum()` over an expression, not just a variable.~~ Fixed; `sorted`, `sum`, `min` and `max` also take a dict, set or `str` (`c262`).
 - ~~Dict iteration: H7 (`str` keys), H12 (insertion order), `for k in d`.~~ Fixed (`c24_dict_insertion_order`).
   Also fixed: `d[k] = v` kept the old value of an int key; adding a key during iteration now raises
@@ -110,9 +117,14 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
 - ~~Containers of `bool` print `1`/`0`.~~ Fixed (`c216`): lists, dicts and sets hold `bool`. A bool stored in a container of `int` is refused (`c53`).
 - ~~Dicts of `str` and of lists.~~ Fixed (`c217`-`c219`): a dict owns its `str` values, and `d[k]` of a dict of lists is the stored list.
 - ~~A callee that grows a row, or a later change to a row a `for` target still names, printed the old row.~~ Refused (`c220`, `c221`).
-- List methods, `sort(reverse=...)`, `==` on lists of `int`, `float` or `str`, dict `pop`, `setdefault`, `update`, `clear`,
-  and `del c[k]` are translated (`c205`, `c206`). `sort(key=...)`, `list(x)`, `set(x)` and `dict(d)` too (`c267`, `c269`), and `min` and `max` with `key=` (`c276`). Still refused: `list.copy`, `dict.popitem`
-  and `del xs[i:j]`.
+- List methods, `sort(reverse=...)`, `==` on lists of `int`, `float` or `str`, dict `pop`, `setdefault`, `update`,
+  `clear`, and `del c[k]` are translated (`c205`, `c206`). `sort(key=...)`, `list(x)`, `set(x)` and `dict(d)` too
+  (`c267`, `c269`), and `min` and `max` with `key=` (`c276`). `T | None` holds for class instances (`c278`, `c279`), scalars and
+  containers (`c283`, `c288` to `c293`),
+  and calls take default values and keyword arguments (`c280`). A dataclass field may hold an instance (`c284`),
+  and a sort key may be a tuple (`c285`). Tuples are values, dict keys and set elements, and `enumerate` and `zip`
+  work (`c298` to `c306`). `copy`, `reversed`, set operators and
+  `min` and `max` of strings do too (`c322` to `c327`). Still refused: `dict.popitem` and `del xs[i:j]`.
 - `except X as e` gives `str(e)` (`c207`). A text that varies between CPython versions, such as that of `1 // 0`, stops the
   program when it is read (`c212`).
 - Type gaps: unannotated retyping keeps the first type.
@@ -160,8 +172,8 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | ~~Gap~~ Fixed | `h11` method grows a list parameter | `c101`, `c102` |
 | ~~Final~~ Fixed | `c103` mutated parameter also bound by a comprehension | Lists are held by pointer |
 | Final | `c53` bool in a container of `int` | Contract: `semantic-contracts.md`; declare the container as holding `bool` |
-| Final | `c73` module-level statement other than a constant | It ran at import; move it into a function |
-| Gap | `c74` set operators | `TODO.md` |
+| ~~Final~~ Fixed | `c73` module-level statement other than a constant | It runs when `main` starts |
+| ~~Gap~~ Fixed | `c74` set operators | `c322`, `c326` |
 | Final | `c75` `and`/`or` over operands of different types | The result's type depends on its value |
 | ~~Gap~~ Fixed | `c93` method call on a list element | `c104` |
 | ~~Final~~ Fixed | `c107`-`c111` a change through one of two names for a list | Lists are held by pointer and counted; see `c-allocation.md` |
@@ -174,7 +186,7 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | ~~Final~~ Fixed | `c172`, `c176` a list field changed through one of two names | As `c107`-`c111` |
 | ~~Final~~ Fixed | `c173` container field of a NamedTuple | The copies point to one container |
 | ~~Final~~ Fixed | `c174`, `c175` one list passed as two arguments to a callee that changes it | As `c107`-`c111` |
-| Final | `c178`, `c179` `t[k] op= v` whose key calls a function, or whose right side calls one when the target goes through a field or row | C evaluates the target twice; bind it to a variable |
+| ~~Final~~ Fixed | `c178`, `c179` `t[k] op= v` whose key calls a function, or whose right side calls one when the target goes through a field or row | The container and key are evaluated once, first |
 | ~~Final~~ Fixed | `c181` loop over a returned list field that the body resizes | As `c107`-`c111` |
 | Final | `c187`, `c188` generator expression outside `sum`, `min`, `max`, `sorted`, `any`, `all` | C builds a list; use a list comprehension |
 | ~~Final~~ Fixed | `c115` list parameter both mutated and rebound | As `c107`-`c111` |
@@ -183,10 +195,18 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | Final | `c263` a comprehension over a set whose elements may raise, in a module with a `try` | The handler shows which element came first |
 | Final | `c264` `sorted`, `sum`, `min` or `max` of floats from a set | A float sum, a `nan` and the sign of a zero depend on the order |
 | Final | `c271` `sorted(s, key=...)` of a set | Elements with equal keys keep the set's order |
+| Final | `c286` a tuple sort key with effects | C computes the first elements of all keys, then the second |
+| Final | `c281` keyword arguments with effects, out of parameter order | C passes them in parameter order |
+| Final | `c282`, `c287` a list, dict, set or instance as a default value | Every call would share it |
+| Final | `c294` an operand that may be None before one with effects | C checks for None first; testing `is not None` lifts this |
+| Final | `c295` `is` between two values that may be None | It depends on CPython's cache of small ints |
+| Final | `c296` a union of two types other than None | A C variable has one type |
 | Final | `c277` `max(s, key=...)` of a set | Of elements with equal keys, the set's order picks one |
 | Final | `c272` a sort key that changes an object | CPython raises `ValueError` if it changes the list |
 | Gap | `c156` dict comprehension with float keys | `TODO.md` |
-| Gap | `c157` index of a call's result | `TODO.md` |
+| ~~Gap~~ Fixed | `c150`, `c157` index of a literal or a call's result | `c316`, `c317` |
+| Final | `c328`, `c329` `reversed()` that is kept, or zipped while the loop changes its list | Python reads the list as it changes; use `list(reversed(xs))` |
+| Final | `c319`, `c320` a dict view kept or compared | It follows its dict; use `list(d.keys())` |
 | Gap | `c159` non-int element under a bare `list`, `dict` or `set` annotation | `TODO.md` |
 | Final | `c208` `del` of a name or a slice | C has no unbound locals; `del xs[i:j]` is a gap |
 | Final | `c209` a caught exception used other than as text | C keeps its type and text only |

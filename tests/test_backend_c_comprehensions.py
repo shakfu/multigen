@@ -96,13 +96,13 @@ def test_multiple_generators() -> list:
         with pytest.raises(UnsupportedFeatureError, match="Multiple generators"):
             self.converter.convert_code(python_code)
 
-    def test_list_comprehension_complex_target_error(self):
-        """Test that complex loop targets raise appropriate error."""
+    def test_list_comprehension_tuple_target_length(self):
+        """A target with more names than the tuples have elements raises ValueError in Python, so it is refused."""
         python_code = """
 def test_complex_target() -> list:
-    return [a + b for a, b in [(1, 2), (3, 4)]]
+    return [a + b for a, b, c in [(1, 2), (3, 4)]]
 """
-        with pytest.raises(UnsupportedFeatureError, match="Only simple loop variables"):
+        with pytest.raises(UnsupportedFeatureError, match="needs tuples of 3 elements"):
             self.converter.convert_code(python_code)
 
     def test_list_comprehension_non_range_iterable(self):

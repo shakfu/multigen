@@ -1,4 +1,4 @@
-"""C157: indexing a call's result is refused; C applied [] to the returned struct."""
+"""C157: indexing a call's result; C applied [] to the returned struct."""
 
 
 def main() -> int:
