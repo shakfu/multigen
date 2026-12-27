@@ -264,6 +264,10 @@ SANITIZE_FLAGS = [
 ]
 
 
+# The collector looks at one reference per new instance, so the program changes the graph within every step of a round.
+SMALL_SLICES = ["-DMGEN_CYCLE_LIMIT=3", "-DMGEN_CYCLE_TICK=1", "-DMGEN_CYCLE_WORK=1"]
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(not os.environ.get("MULTIGEN_SANITIZE"), reason="set MULTIGEN_SANITIZE=1")
 @pytest.mark.parametrize("program", _params())
@@ -299,3 +303,12 @@ def test_c_probe_is_reported_by_check(name: str) -> None:
     errors = [d for d in diagnostics if d is not None and d.is_error]
     assert any(REFUSED[name] in d.message for d in errors), [d.message for d in errors]
     assert all(d.span is not None for d in errors), "each refusal names its line"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("stem", ["c274_cycles", "c420_cycles_while_the_graph_changes"])
+def test_c_cycles_are_found_in_small_slices(stem: str, tmp_path: Path) -> None:
+    """Freeing an instance that a change made reachable again shows as a bad read."""
+    env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0"}
+    proc = _check_probe(FIXTURES / f"{stem}.py", tmp_path, [*SANITIZE_FLAGS[:-1], *SMALL_SLICES], env)
+    assert "runtime error:" not in proc.stderr and "Sanitizer" not in proc.stderr, proc.stderr

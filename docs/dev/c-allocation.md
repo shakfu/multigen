@@ -97,19 +97,28 @@ containers. `aliasing.py` and `ownership.py` are deleted.
 ### Stage 4: cycles (built)
 
 A count never reaches 0 in a cycle. `multigen_cycles.c` finds those objects by trial deletion, as CPython's `gc` does:
-it subtracts the references found inside the graph from each count. An object with a remainder is held from outside.
-Whatever no such object leads to is garbage.
+it subtracts the references found inside a set of objects from each count. An object with a remainder is held from
+outside. Whatever no such object leads to is garbage. This is safe for any set, so the collector works on small ones:
+new instances, and suspects among the old ones.
 
 - **C16.** Only a class whose fields can lead back to its own type takes part, directly or through a list or dict. Its
-  instances join a list, which costs 16 bytes each. Other classes and programs pay nothing.
-- **C17.** A collection starts when a new instance would exceed the limit: 1,000 instances, or twice the survivors of the last
-  collection. Its cost is thus a constant per instance made, and garbage is at most about half of the instances.
+  instances join a list, which costs 24 bytes each. Other classes and programs pay nothing.
+- **C17.** After every 1,000 new instances, those still alive are checked in one step. A batch skips the check if the number
+  of instances did not grow, or if earlier checks found little.
+- **C17a.** A round looks through the old instances. It starts when their number has doubled since the last round, so its
+  cost is a constant per instance made. It follows 2,048 references after every 128 new instances.
+- **C17b.** The program runs between two slices and needs no write barrier. A round only names suspects. It misses no object
+  that was garbage when it began, as the program cannot reach garbage to change it. Each group of suspects is then
+  checked exactly, in one step, before it is freed.
 - **C18.** Locals and temporaries are not listed anywhere. Each holds a count, so it shows as a reference from outside.
   A parameter borrows from a caller that holds one.
 - **C19.** A reference the traversal misses, such as one in a NamedTuple, keeps an object alive. An omission leaks; it
   cannot free early.
-- **C20.** The collector keeps 40 bytes for each instance alive at the peak, reused by the next collection.
-- **C21.** The program stops while a collection runs. The pause grows with the number of live instances of C16.
+- **C20.** A check keeps 48 bytes for each object of the largest set so far.
+- **C21.** The program stops for each slice, 0.01 to 0.1 ms. Two cases take longer: a list or dict in a field is read in one
+  step, and a dead structure whose objects all lead to each other is checked and freed in one step.
+
+A second thread was the alternative. It needs atomic counts and a write barrier, so every program would pay for it.
 
 The limit counts instances, not bytes. 1,000 dead cycles that each hold a large list stay until the next collection.
 
@@ -140,8 +149,22 @@ The collector, measured 2026-12-26 on the same machine against stage 3. `Node` h
 | 300,000 trees of 15 nodes, no cycle: time | 170 ms | 181 ms |
 | The seven benchmarks, instructions | 1.00 | 0.96 to 1.00 |
 
-One collection takes 0.1 ms with 10,000 live instances, 1.2 ms with 100,000 and 15 ms with 1,000,000. These were
-allocated in sequence; scattered ones take longer.
+The collector in slices, measured 2026-12-27 against the one above, which checked every instance in one step:
+
+| Program | Longest pause before | Now | Time |
+|-|-|-|-|
+| 2,000,000 dead pairs, 10,000 instances live | 0.4 ms | 0.1 ms | 0.64x |
+| The same, 100,000 live | 4.2 ms | 0.2 ms | 0.64x |
+| The same, 1,000,000 live | 52 ms | 0.1 ms | 0.73x |
+| A linked list that grows to 3,000,000 | 42 ms | 0.1 ms | 0.79x |
+| A tree of 1,000,000 nodes, then temporary nodes | 11 ms | 0.1 ms | 1.07x |
+| 200,000 nodes, replaced at random | 4 ms | 1.5 ms | 1.11x |
+| A field that lists 1,000,000 nodes | 13 ms | 2.3 ms | 1.06x |
+| Three dead rings of 1,000,000 nodes | 44 ms | 32 ms | 1.06x |
+| Trees that die at once, no cycle | none | none | 1.00x |
+
+The peak with 1,000,000 live instances fell from 211 MB to 66 MB. The random replacement is slower because of the 8 bytes
+that C16 added: the old collector is as slow with an instance of that size.
 
 | Program | Time before | Time now |
 |-|-|-|
@@ -177,7 +200,7 @@ Dicts and sets as counted pointers, against stage 2:
 ## Order of work
 
 1. Stack allocation, if a profile shows that allocating instances matters.
-2. An incremental or generational collector, if a real program cannot accept the pause of C21.
+2. Freeing a dead structure in slices, if a real program cannot accept the second case of C21.
 
 ## Tests
 
@@ -188,7 +211,7 @@ Dicts and sets as counted pointers, against stage 2:
 - `c173`, `c237`, `c238`, `c244`, `c245` and `c247`-`c250`: dicts and sets with several holders. `SHARED_DICTS` in
   `test_c_memory.py` covers their memory.
 - `c274` and `CYCLES` in `test_c_memory.py`: cycles through a field, a list and both kinds of dict. The sanitizer run builds
-  every fixture with `MGEN_CYCLE_LIMIT=0`, which collects before most new instances.
+  every fixture with `MGEN_CYCLE_LIMIT=0`, which collects before most new instances. `c420` changes a graph at random, and also runs with slices of one reference.
 
 ## Alternatives
 
