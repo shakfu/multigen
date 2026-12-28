@@ -90,7 +90,7 @@ class Reversed:
         if not isinstance(node, ast.Call):
             return False
         if isinstance(node.func, ast.Attribute) and not self._changes.is_method(node.func.attr):
-            return node.func.attr in _MOVES
+            return node.func.attr in _MOVES or hasattr(node, "splice")
         return self._changes.is_defined(node) and self._changes.of_call(node, lambda _: False)
 
     def rewrite(self, tree: ast.Module) -> None:

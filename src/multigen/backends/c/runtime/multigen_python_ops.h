@@ -74,6 +74,15 @@ long long multigen_ord_str(const char* s);
 long long multigen_cut(void* data, long long length, size_t width, bool has_start, long long start, bool has_stop,
                        long long stop, long long step);
 
+/* Puts `added` elements in the place of the `count` that a slice starting at `first` names, and returns how many more
+ * there are. The array has room for them. */
+long long multigen_splice(void* data, long long length, size_t width, long long first, long long count, long long step,
+                          const void* added, long long added_count);
+/* ValueError if a slice with a step takes another number of elements. */
+void multigen_check_splice(long long step, long long count, long long added);
+/* TypeError unless `max(*xs)` has two values or more. `type` is that of a value that is no iterable, or NULL. */
+void multigen_check_several(size_t count, const char* function, const char* type);
+
 // Python slice bounds over a sequence of `length`: the element count, with the first index in *first.
 // An omitted bound passes has_* false. A zero step raises ValueError.
 long long multigen_slice_adjust(long long length, bool has_start, long long start, bool has_stop, long long stop,
@@ -120,8 +129,12 @@ static inline size_t multigen_insert_at(long long index, size_t size) {
 
 /* A zeroed class instance on the heap, with one reference, which the caller holds. */
 static inline void* multigen_new_instance(size_t size, void (*destroy)(void*)) {
-    mgen_instance_t* instance = (mgen_instance_t*)calloc(1, size);
-    if (!instance) {
+    mgen_instance_t** pool = mgen_pool_of(size);
+    mgen_instance_t* instance = pool ? *pool : NULL;
+    if (instance) {
+        *pool = instance->next;
+        memset(instance, 0, size);
+    } else if (!(instance = (mgen_instance_t*)calloc(1, size))) {
         abort();
     }
     instance->refs = 1;
@@ -294,6 +307,11 @@ static inline size_t multigen_hash_mix(size_t hash, size_t value) {
 }
 /* Raise the ValueError of unpacking `size` elements into `wanted` targets, or into more with a starred one. */
 void multigen_check_unpack(long long size, long long wanted, bool starred);
+
+/* The checks of f(**d): `taken` and `allowed` are names joined by commas; an empty `allowed` allows any. */
+bool multigen_check_keyword(const char* key, const char* function, const char* taken, const char* allowed);
+bool multigen_check_absent(bool given, const char* name, const char* function);
+bool multigen_check_given(bool given, const char* name, const char* function);
 
 /* Raise the TypeError of a call that spreads `size` elements over `wanted` parameters, or over more with *args. */
 void multigen_check_arguments(long long size, long long wanted, bool more, const char* function);

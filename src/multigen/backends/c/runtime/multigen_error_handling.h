@@ -137,10 +137,21 @@ const char* multigen_error_name(multigen_error_t code);
 // Maximum nesting depth for try/catch blocks
 #define MGEN_MAX_TRY_DEPTH 16
 
+// Without the signal mask: macOS saves it for a plain setjmp, with two system calls for each try.
+#ifdef _WIN32
+typedef jmp_buf mgen_jmp_buf;
+#define MGEN_SETJMP(env) setjmp(env)
+#define MGEN_LONGJMP(env) longjmp(env, 1)
+#else
+typedef sigjmp_buf mgen_jmp_buf;
+#define MGEN_SETJMP(env) sigsetjmp(env, 0)
+#define MGEN_LONGJMP(env) siglongjmp(env, 1)
+#endif
+
 // One active try block. A throw pops its frame before jumping, so a raise inside
 // a handler reaches the enclosing try and not the handler's own.
 typedef struct {
-    jmp_buf env;
+    mgen_jmp_buf env;
     int active;
     size_t temps;  // What the try block had made and owned when it began; a throw drops the rest.
     struct mgen_owner* owners;
@@ -167,25 +178,37 @@ typedef struct mgen_instance {
         long long refs;
         struct mgen_instance* next;  // Once dead, the next instance to free.
     };
-    void (*destroy)(void*);  // Frees what the fields hold.
+    union {
+        void (*destroy)(void*);  // Frees what the fields hold, and calls mgen_destroyed.
+        struct mgen_instance** pool;  // Once destroyed, where its memory goes; NULL for free().
+    };
 } mgen_instance_t;
 
 void mgen_instance_free(mgen_instance_t* instance);
-void mgen_instance_reclaim(mgen_instance_t* instance);  // Takes back the memory of a destroyed instance or list.
+void mgen_instance_reclaim(mgen_instance_t* instance);  // Takes back the memory of a destroyed object.
 
-// Dead lists, whose memory the next lists reuse: every list object has the size below.
-extern mgen_instance_t* mgen_list_pool;
-#define MGEN_LIST_SIZE (sizeof(mgen_instance_t) + 3 * sizeof(void*))
+// Dead objects, one list for each size. The next object of that size reuses the memory.
 #if defined(__SANITIZE_ADDRESS__)
-#define MGEN_POOL_LISTS 0  // Reuse would hide a read of a freed list.
+#define MGEN_POOLED_SIZE 0  // Reuse would hide a read of a freed object.
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer)
-#define MGEN_POOL_LISTS 0
+#define MGEN_POOLED_SIZE 0
 #endif
 #endif
-#ifndef MGEN_POOL_LISTS
-#define MGEN_POOL_LISTS 1
+#ifndef MGEN_POOLED_SIZE
+#define MGEN_POOLED_SIZE 256  // Larger objects go to free().
 #endif
+extern mgen_instance_t* mgen_pools[MGEN_POOLED_SIZE / 8 + 1];
+
+// The pool for objects of this size. Each size is a multiple of 8, as they start with a pointer.
+static inline mgen_instance_t** mgen_pool_of(size_t size) {
+    return size <= MGEN_POOLED_SIZE ? &mgen_pools[size / 8] : NULL;
+}
+
+// Ends each `destroy`: only it knows the size.
+static inline void mgen_destroyed(void* object, size_t size) {
+    ((mgen_instance_t*)object)->pool = mgen_pool_of(size);
+}
 void mgen_release_temp(void* object);  // mgen_release, with one address in every C file.
 
 static inline void* mgen_retain(void* object) {
@@ -347,7 +370,7 @@ __attribute__((cold)) _Noreturn void mgen_unsupported(const char* message);
 #define MGEN_TRY \
     do { \
         int _mgen_try_idx = mgen_try_push(); \
-        if (setjmp(mgen_exception_stack[_mgen_try_idx].env) == 0) {
+        if (MGEN_SETJMP(mgen_exception_stack[_mgen_try_idx].env) == 0) {
 
 #define MGEN_CATCH(exception_type) \
         } else if (mgen_current_exception_type() == (exception_type)) {

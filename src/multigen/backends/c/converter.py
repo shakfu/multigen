@@ -44,7 +44,18 @@ from ..converter_utils import (
 )
 from ..errors import SourceLocation, TypeMappingError, UnsupportedFeatureError
 from ..preferences import BackendPreferences, CPreferences
-from .call_arguments import REQUIRED, SPREAD, Parameters, arranged, rewrite_arguments
+from .call_arguments import (
+    ABSENT,
+    CHECKED,
+    GIVEN,
+    KEYWORD,
+    REQUIRED,
+    SPREAD,
+    Parameters,
+    arranged,
+    rewrite_arguments,
+    shown_call,
+)
 from .chained_comparisons import Once, rewrite_chains
 from .class_members import SETTER, rewrite_members
 from .class_operators import ClassOperators, dataclass_option, field_option, implicit_methods, operands, prepare
@@ -70,6 +81,7 @@ from .inheritance import CLASS_NAME, DOWN, IS, TEXT, UP, Hierarchy, cast, cast_t
 from .match_statements import rewrite_matches
 from .module_state import ENUM_PREFIX, GLOBAL_FIELD, MEMBER, PYTHON_MAIN, STATICS, STATICS_CLASS, bound_names
 from .named_expressions import assigned_names, check_named, own_named, typed_as_target
+from .named_tuples import rewrite_named_tuples
 from .optional_values import (
     VALUE,
     OptionalValues,
@@ -84,7 +96,7 @@ from .optional_values import (
 from .reserved_names import C_RESERVED_NAMES
 from .reversed_values import Reversed
 from .sequence_forms import rewrite_sequences
-from .short_forms import LAST_KEY, rewrite_short_forms
+from .short_forms import IN_TURN, LAST_KEY, rewrite_short_forms
 from .string_methods import RESULTS, SAFE_METHODS, CStringMethodConverter, convert_method
 from .text_formats import POW_MOD, is_lone, is_truncated, rewrite_formats
 from .text_streams import FILE_TYPE, LINES, RETURNS, STREAM_MODES, file_mode, readable_streams, rewrite_streams
@@ -100,6 +112,7 @@ from .tuple_values import (
     called,
     is_items,
     is_tuple_helper,
+    position,
 )
 from .unbound_names import BOUND, RAN, UnboundNames
 
@@ -783,8 +796,7 @@ class _WithoutNone(ast.NodeTransformer):
         if (name := class_for(named)) is None:
             raise UnsupportedFeatureError(
                 f"C backend does not support the union type {ast.unparse(union)}; only an int, float, bool, str, "
-                "list[T], dict[K, V], set[T] or an instance of a class of this module, other than a NamedTuple, "
-                "may be None",
+                "list[T], dict[K, V], set[T] or an instance of a class of this module may be None",
                 SourceLocation.from_ast_node(union),
             )
         self.types[name] = named
@@ -1417,7 +1429,7 @@ _ALLOCATORS = re.findall(
     r"^#define (multigen_\w+)\(", (pathlib.Path(__file__).parent / "runtime" / "multigen_scope.h").read_text(), re.M
 )
 _TEMPORARIES = (
-    *("mgen_temp_str", "mgen_str_copy"),
+    *("mgen_temp_str", "mgen_str_copy", "mgen_text_slice", "mgen_text_index", "multigen_str_index"),
     *("mgen_temp_own", "mgen_temp_hold", "mgen_box_temp", "mgen_box_hold"),
 )
 _RELEASE = "mgen_temps_release(__mgen_scope.mark);"
@@ -1426,6 +1438,41 @@ _RELEASE = "mgen_temps_release(__mgen_scope.mark);"
 def _own_expressions(stmt: ast.stmt) -> list[ast.expr]:
     """Return the expressions a statement evaluates itself, without those of the statements nested in it."""
     return [node for node in ast.iter_child_nodes(stmt) if isinstance(node, ast.expr)]
+
+
+def _read_by_position(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """Name the variables, and the fields, that `x[i]` and len(x) read and `x += y` changes."""
+    names: set[str] = set()
+    fields: set[str] = set()
+    for node in ast.walk(tree):
+        read: ast.expr | None = None
+        if isinstance(node, ast.Subscript):
+            read = node.value
+        elif isinstance(node, ast.Call) and called(node) == "len" and node.args:
+            read = node.args[0]
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
+            read = node.target
+        if isinstance(read, ast.Name):
+            names.add(read.id)
+        elif isinstance(read, ast.Attribute):
+            fields.add(read.attr)
+    return names, fields
+
+
+def _described_names(function: ast.FunctionDef) -> set[str]:
+    """Name the variables whose text may have an mgen_text_t: only plain assignments store to them."""
+    plain: set[int] = set()
+    for node in ast.walk(function):
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        targets = [node.target] if isinstance(node, (ast.AnnAssign, ast.AugAssign)) else targets
+        plain |= {id(target) for target in targets}
+    others = {
+        n.id
+        for n in ast.walk(function)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and id(n) not in plain
+    }
+    others |= {n.name for n in ast.walk(function) if isinstance(n, ast.ExceptHandler) and n.name}
+    return _read_by_position(function)[0] - others
 
 
 def _owned_str_names(function: ast.FunctionDef, outliving: set[str]) -> set[str]:
@@ -1593,6 +1640,7 @@ class MultiGenPythonToCConverter:
         self._key_classes: list[str] = []  # classes used as dict keys or set elements
         self._unhashable: dict[str, str] = {}  # class of the module -> why its instances cannot be keys
         self._not_none: set[str] = set()  # temporaries already checked for None
+        self.named_tuples: set[str] = set()
         self._shared_classes: set[str] = set()  # classes whose instances are heap-allocated and held as P*
         self._math_names: dict[str, str] = {}  # names bound by `from math import`, to their math name
         self._closed_files: set[str] = set()  # handles whose with block has ended
@@ -1625,6 +1673,9 @@ class MultiGenPythonToCConverter:
         # Per-function: locals to declare at function scope, and their declarations.
         self._hoist: set[str] = set()
         self._owned_strs: set[str] = set()  # locals that own their text if they are str
+        self._described: set[str] = set()  # locals that may have an mgen_text_t
+        self._descriptions: set[str] = set()  # those that have one
+        self._described_fields: set[str] = set()
         self._borrowed_targets: set[str] = set()  # targets of the comprehensions being converted
         self._allocates = re.compile("")
         self._holding = False  # The running statement calls something that may release an instance it reads.
@@ -1645,6 +1696,7 @@ class MultiGenPythonToCConverter:
             table.clear()
         try:
             tree = ast.parse(source_code)
+            self.named_tuples = rewrite_named_tuples(tree)
             rewrite_formats(tree)
             rewrite_short_forms(tree)
             UnboundNames(tree)
@@ -1708,6 +1760,10 @@ class MultiGenPythonToCConverter:
         except Exception as e:
             raise UnsupportedFeatureError(f"Failed to convert Python code: {e}") from e
 
+    def is_row(self, c_type: str) -> bool:
+        """Report whether a C type is a pointer to a tuple, plain or named."""
+        return c_type.endswith("*") and (c_type[:-1] in self._tuples.elements or c_type[:-1] in self.named_tuples)
+
     def _readable(self, message: str) -> str:
         if self._function_values is not None:
             message = self._function_values.readable(message)
@@ -1716,7 +1772,7 @@ class MultiGenPythonToCConverter:
 
     def _drop_none(self, tree: ast.Module) -> None:
         """Read `C | None` as C in every annotation, and `T | None` as the class that holds a T; both may be None."""
-        classes = {n.name for n in tree.body if isinstance(n, ast.ClassDef) and not self._is_namedtuple(n)}
+        classes = {n.name for n in tree.body if isinstance(n, ast.ClassDef)}
         without = _WithoutNone(classes)
         for node in ast.walk(tree):
             if isinstance(node, (ast.arg, ast.AnnAssign)) and node.annotation is not None:
@@ -1835,7 +1891,7 @@ class MultiGenPythonToCConverter:
                         self._signatures[f"{stmt.name}.{method_name}"] = self._signatures[f"{base}.{method_name}"]
                     if base in self._signatures:
                         self._signatures[stmt.name] = self._signatures[base]
-                if self._is_dataclass(stmt) or self._is_namedtuple(stmt):
+                if self._is_dataclass(stmt):
                     fields = dict(self._signatures[base]) if base and base in self._signatures else {}
                     fields |= {
                         s.target.id: self._field_default(s.value)
@@ -1885,11 +1941,12 @@ class MultiGenPythonToCConverter:
             signature = None
         if getattr(call, "complete", False):
             return call
-        limited = isinstance(signature, Parameters)
-        if any(isinstance(a, ast.Starred) for a in call.args) or getattr(signature, "collects", False):
+        limited, shown = isinstance(signature, Parameters), call
+        spreads = any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords)
+        if spreads or getattr(signature, "collects", False) or getattr(signature, "gathers", False):
             if signature is None:
                 raise UnsupportedFeatureError(
-                    f"{ast.unparse(call)}: `*` is only supported in calls of the module's functions, classes and methods"
+                    f"{shown_call(shown)}: `*` or `**` is only supported in calls of the module's functions, classes and methods"
                 )
             call = self._without_stars(call, signature)
         if signature is None or (not call.keywords and len(call.args) == len(signature) and not limited):
@@ -1897,10 +1954,10 @@ class MultiGenPythonToCConverter:
         if isinstance(signature, Parameters):
             by_name = next((n for n, _ in signature[: signature.unnamed] if n in {k.arg for k in call.keywords}), None)
             if by_name is not None:
-                raise UnsupportedFeatureError(f"{ast.unparse(call)}: '{by_name}' is positional-only")
+                raise UnsupportedFeatureError(f"{shown_call(shown)}: '{by_name}' is positional-only")
             if len(call.args) > signature.positional:
                 raise UnsupportedFeatureError(
-                    f"{ast.unparse(call)} gives {len(call.args)} positional arguments; "
+                    f"{shown_call(shown)} gives {len(call.args)} positional arguments; "
                     f"{ast.unparse(call.func)} takes {signature.positional}"
                 )
         named = {k.arg: k.value for k in call.keywords}
@@ -1909,7 +1966,7 @@ class MultiGenPythonToCConverter:
             value = named.pop(name, None)
             if value is None:
                 if default is None:
-                    raise UnsupportedFeatureError(f"{ast.unparse(call)} gives no value for '{name}'")
+                    raise UnsupportedFeatureError(f"{shown_call(shown)} gives no value for '{name}'")
                 if not _is_immutable(default) and not getattr(default, "fresh", False):
                     raise UnsupportedFeatureError(
                         f"The default {ast.unparse(default)} of '{name}' is not supported: use a number, str, bool or None"
@@ -1917,11 +1974,12 @@ class MultiGenPythonToCConverter:
                 value = default
             args.append(value)
         if named or len(args) > len(signature):
-            raise UnsupportedFeatureError(f"{ast.unparse(call)} gives an argument that {ast.unparse(call.func)} lacks")
-        given = [k.value for k in call.keywords if not isinstance(k.value, (ast.Constant, ast.Name))]
+            raise UnsupportedFeatureError(f"{shown_call(shown)} gives an argument that {ast.unparse(call.func)} lacks")
+        given = [k.value for k in call.keywords if not isinstance(k.value, ast.Name)]
+        given = [v for v in given if any(isinstance(n, (ast.Name, ast.Call)) for n in ast.walk(v))]
         if [a for a in args if any(a is g for g in given)] != given and any(map(self._has_effects, given)):
             raise UnsupportedFeatureError(
-                f"{ast.unparse(call)}: give arguments that have effects in the order of the parameters"
+                f"{shown_call(shown)}: give arguments that have effects in the order of the parameters"
             )
         made = ast.copy_location(ast.Call(call.func, args, []), call)
         setattr(made, "complete", True)  # noqa: B010
@@ -1933,6 +1991,9 @@ class MultiGenPythonToCConverter:
         for arg in call.args:
             if isinstance(arg, ast.Starred) and isinstance(arg.value, ast.NamedExpr):
                 self._declare_named(arg.value)
+        for keyword in call.keywords:
+            if keyword.arg is None and isinstance(keyword.value, ast.NamedExpr):
+                self._declare_named(keyword.value)
         if not isinstance(signature, Parameters):
             names = [ast.arg(name) for name, _ in signature]
             defaults = [d if d is not None else ast.Name(REQUIRED, ast.Load()) for _, d in signature]
@@ -1967,6 +2028,7 @@ class MultiGenPythonToCConverter:
         self.inferred_types = self.type_engine.analyze_module(node)
         self._effects = EffectAnalysis(node)
         self._changes = EffectAnalysis(node, output=False)
+        self._described_fields = _read_by_position(node)[1]
         self._catches = any(isinstance(n, ast.Try) for n in ast.walk(node))
         self._not_implemented = any(isinstance(n, ast.Name) and n.id == "NotImplementedError" for n in ast.walk(node))
 
@@ -2008,8 +2070,7 @@ class MultiGenPythonToCConverter:
         # forward typedefs, structs in field-dependency order, then every function's prototype.
         classes = [stmt for stmt in node.body if isinstance(stmt, ast.ClassDef)]
         self._module_classes = {cls.name for cls in classes}
-        # A NamedTuple is immutable, so a copy cannot diverge from Python's shared object; it stays a value.
-        self._shared_classes = {cls.name for cls in classes if not self._is_namedtuple(cls)}
+        self._shared_classes = set(self._module_classes)
         self.type_mapping.update({name: f"{name}*" for name in self._shared_classes})
         self._hold_shared_classes()
         self._find_key_classes()
@@ -2458,7 +2519,7 @@ class MultiGenPythonToCConverter:
                             if counted
                             else []
                         ),
-                        f"MGEN_LIST({c_type})",
+                        f"MGEN_BOX({c_type})",
                         *(["MGEN_DEFINE_SPLIT"] if c_type == "vec_cstr" else []),
                         "",
                     ]
@@ -2814,6 +2875,13 @@ class MultiGenPythonToCConverter:
                 )
             else:
                 lines += [f"char* {name} = multigen_strdup({name}__arg);", f"MGEN_OWN({name}, mgen_str_drop);"]
+        guards = self.current_function_ast is not None and any(
+            isinstance(n, ast.Try) for n in ast.walk(self.current_function_ast)
+        )
+        for name in sorted(self._descriptions):
+            # After a throw, the description must be in memory and not in a register.
+            escape = f" MGEN_ESCAPE(&__mgen_text_{name});" if guards else ""
+            lines.append(f"mgen_text_t __mgen_text_{name} = {{0}};{escape}")
         lines += self._hoisted_decls
         if any("__mgen_scope" in line for line in body):
             lines.insert(0, "MGEN_SCOPE;")
@@ -2828,12 +2896,46 @@ class MultiGenPythonToCConverter:
 
     def _set_str(self, slot: str, value: str) -> str:
         """Return a statement storing a str in a slot that owns its text."""
-        return f"mgen_str_set(&{slot}, {value}, __mgen_scope.mark);"
+        return f"mgen_str_set(&{slot}, {value}, __mgen_scope.mark);{self._forget_text(slot)}"
+
+    def _forget_text(self, slot: str) -> str:
+        """Return the statement that clears what is known of a slot's text, if it has a description."""
+        name = re.split(r"->|\.", slot)[-1]
+        if name == slot:
+            if name not in self._described:
+                return ""
+            self._descriptions.add(name)
+            return f" __mgen_text_{name}.text = NULL;"
+        return f" {slot[: -len(name)]}mgen_text_{name}.text = NULL;" if name in self._described_fields else ""
+
+    def _text_description(self, expr: ast.expr, code: str) -> str | None:
+        """Return the address of the mgen_text_t of a str variable or field, or None if it has none."""
+        if isinstance(expr, ast.Name):
+            function = self.current_function_ast
+            if function is None or expr.id not in self._described or code != expr.id:
+                return None
+            if self.variable_context.get(expr.id) not in ("char*", "const char*"):
+                return None
+            self._descriptions.add(expr.id)
+            return f"&__mgen_text_{expr.id}"
+        path = expr
+        while isinstance(path, ast.Attribute):
+            path = path.value
+        if not isinstance(expr, ast.Attribute) or not isinstance(path, ast.Name):
+            return None
+        if expr.attr not in self._described_fields or not code.endswith(f"->{expr.attr}"):
+            return None
+        return f"&{code[: -len(expr.attr)]}mgen_text_{expr.attr}"
+
+    def _str_length(self, expr: ast.expr, code: str) -> str:
+        """Return the C for len() of a str: Python counts code points, not UTF-8 bytes."""
+        known = self._text_description(expr, code)
+        return f"mgen_text_len({known}, {code})" if known else f"multigen_str_len({code})"
 
     def _declare_str(self, name: str, value: str | None) -> str:
         """Return the declaration of a str local that owns its text."""
         first = f"mgen_str_own({value}, __mgen_scope.mark)" if value is not None else "NULL"
-        return f"char* {name} = {first};\nMGEN_OWN({name}, mgen_str_drop);"
+        return f"char* {name} = {first};{self._forget_text(name)}\nMGEN_OWN({name}, mgen_str_drop);"
 
     def _destroy_definitions(self) -> list[str]:
         """Define the functions that free dead instances; each may name another, so prototypes come first."""
@@ -2942,7 +3044,9 @@ class MultiGenPythonToCConverter:
                 lines.append(f"free(obj->{field});")
             elif self._is_counted(c_type):
                 lines.append(f"{'mgen_box_release' if _is_container_type(c_type) else 'mgen_release'}(obj->{field});")
-        lines.insert(0, f"{class_name}* obj = object;" if lines else "(void)object;")
+        if lines:
+            lines.insert(0, f"{class_name}* obj = object;")
+        lines.append(f"mgen_destroyed(object, sizeof({class_name}));")
         body = "".join(f"    {line}\n" for line in lines)
         return f"static void mgen_destroy_{class_name}(void* object) {{\n{body}}}"
 
@@ -3111,6 +3215,8 @@ class MultiGenPythonToCConverter:
         self._hoisted_decls = []
         self._hoist_declared = {}
         self._owned_strs = _owned_str_names(node, self._outliving_targets)
+        self._described = _described_names(node)
+        self._descriptions = set()
         self._borrowed_instances = set()
         stores = [n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
         self._bound_once = {
@@ -3270,7 +3376,7 @@ class MultiGenPythonToCConverter:
                 if ".__call__" in releasing:
                     return True
                 key = node.func.id if isinstance(node.func, ast.Name) else f".{getattr(node.func, 'attr', '')}"
-                if key in releasing or key in _DROPPING_METHODS:
+                if key in releasing or key in _DROPPING_METHODS or hasattr(node, "splice"):
                     return True
             elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, ast.Store):
                 field = node.value if isinstance(node, ast.Subscript) else node
@@ -3446,12 +3552,6 @@ class MultiGenPythonToCConverter:
             if not named:
                 continue
             c_type = self._instance_container(annotation)
-            if c_type is None and named[-1] not in self._shared_classes:
-                with _located(node if isinstance(node, ast.stmt) else annotation):
-                    raise UnsupportedFeatureError(
-                        f"{ast.unparse(annotation)} holds the NamedTuple '{named[-1]}'; containers of NamedTuples "
-                        "are not supported, use a class or dataclass"
-                    )
             if c_type is None:
                 with _located(node if isinstance(node, ast.stmt) else annotation):
                     if named[0] in self._unhashable and ast.unparse(annotation).startswith(
@@ -3891,6 +3991,9 @@ class MultiGenPythonToCConverter:
                 ):
                     return self._augment_field(stmt, loaded, target_type)
                 lvalue = self._convert_expression(loaded)
+                owned = not isinstance(loaded, ast.Name) or self._owns_str(loaded.id)
+                if target_type == "char*" and owned and (known := self._text_description(loaded, lvalue)):
+                    return f"mgen_text_append(&{lvalue}, {known}, {self._convert_expression(stmt.value)});"
                 if target_type == "char*":
                     return self._set_str(
                         lvalue, f"multigen_str_concat({lvalue}, {self._convert_expression(stmt.value)})"
@@ -4023,6 +4126,8 @@ class MultiGenPythonToCConverter:
             expr = self._with_every_argument(expr)
         if isinstance(expr, ast.Subscript) and hasattr(expr, LAST_KEY):
             return self._last_key(expr)
+        if isinstance(expr, ast.BinOp) and hasattr(expr, IN_TURN) and (merged := self._merged_dicts(expr)) is not None:
+            return merged
         if (ordered := self._convert_in_order(expr)) is not None:
             return ordered
         if (bound := self._bind_field_owner(expr)) is not None:
@@ -4391,7 +4496,8 @@ class MultiGenPythonToCConverter:
             message = str(error)
             for node, name in zip(nodes, bound):
                 if node is not name and isinstance(name, ast.Name):
-                    message = re.sub(rf"\b{name.id}\b", lambda _, node=node: ast.unparse(node), message)  # type: ignore[misc]
+                    text = ast.unparse(getattr(node, "shown", node))
+                    message = re.sub(rf"\b{name.id}\b", lambda _, text=text: text, message)  # type: ignore[misc]
             if message == str(error):
                 raise
             raise UnsupportedFeatureError(message) from error
@@ -4460,6 +4566,8 @@ class MultiGenPythonToCConverter:
         """Convert binary operations."""
         if isinstance(expr.op, _SET_OPS) and (made := self._combined_sets(expr)) is not None:
             return made
+        if isinstance(expr.op, ast.BitOr) and (merged := self._merged_dicts(expr)) is not None:
+            return merged
         self._refuse_operand_types(expr)
         left = self._convert_expression(expr.left)
         right = self._convert_expression(expr.right)
@@ -4490,10 +4598,6 @@ class MultiGenPythonToCConverter:
             c_type = self._value_type(expr.left)
             if (repeated := self._repeated_list(expr)) is not None:
                 return self._repeat_list(*repeated)
-            if isinstance(expr.op, ast.BitOr) and c_type.startswith("map_"):
-                result = self._generate_temp_var_name("merged")
-                merge = self._merge_dicts(result, c_type, [expr.left, expr.right])
-                return _box_temp(c_type, f"({{ {c_type} {result} = {{0}}; {merge}; {result}; }})")
             if not (isinstance(expr.op, ast.Add) and c_type.startswith("vec_")):
                 raise UnsupportedFeatureError(
                     f"{ast.unparse(expr)} is not supported: only list + list, dict | dict and | & - ^ of sets, "
@@ -4573,6 +4677,10 @@ class MultiGenPythonToCConverter:
         """Return the C type of an element read by subscript, or None if the container is unknown."""
         if isinstance(expr.slice, ast.Slice):
             return None
+        if self.is_row(row := self._known_type(expr.value) or ""):
+            fields = list(self.defined_structs[row[:-1]]["attributes"].values())
+            at = position(expr, len(fields))
+            return None if at is None else fields[at]
         container = self._held_type(expr.value)
         if not container and self._known_type(expr.value) == "char*":
             container = "char*"
@@ -4730,7 +4838,7 @@ class MultiGenPythonToCConverter:
             if not c_type.endswith("*"):
                 return None
         elif isinstance(expr, ast.Call):
-            # A call returning a shared instance yields its pointer; a NamedTuple value has no lvalue.
+            # A call returning a shared instance yields its pointer.
             c_type = self._known_type(expr) or ""
             if not c_type.endswith("*"):
                 return None
@@ -4818,7 +4926,9 @@ class MultiGenPythonToCConverter:
         slot = _canonical_type(c_type)
         if slot == self.type_mapping[FILE_TYPE]:
             if not (isinstance(expr, ast.Name) and expr.id in self._open_files):
-                raise UnsupportedFeatureError(f"{ast.unparse(expr)} is not an open file where one is declared")
+                raise UnsupportedFeatureError(
+                    f"{ast.unparse(getattr(expr, 'shown', expr))} is not an open file where one is declared"
+                )
             return
         if isinstance(expr, ast.Name) and expr.id in self._open_files:
             raise UnsupportedFeatureError(f"'{expr.id}' is a file where another type is declared")
@@ -4833,28 +4943,30 @@ class MultiGenPythonToCConverter:
             held = self._known_type(expr)
             if held is not None and held != slot:
                 raise UnsupportedFeatureError(
-                    f"{ast.unparse(expr)} is not {_article_of(slot.rstrip('*'))} where one is declared"
+                    f"{ast.unparse(getattr(expr, 'shown', expr))} is not {_article_of(slot.rstrip('*'))} where one is declared"
                 )
             return
         if slot in _SCALAR_TYPES:
             held = _canonical_type(self._value_type(expr))
             if _is_container_type(held):
                 raise UnsupportedFeatureError(
-                    f"{ast.unparse(expr)} is {_article(held)} where {_article(slot)} is declared"
+                    f"{ast.unparse(getattr(expr, 'shown', expr))} is {_article(held)} where {_article(slot)} is declared"
                 )
             if self._is_instance(held) and held[:-1] in self._hierarchy.classes:
                 raise UnsupportedFeatureError(
-                    f"{ast.unparse(expr)} is a '{held[:-1]}' where {_article(slot)} is needed"
+                    f"{ast.unparse(getattr(expr, 'shown', expr))} is a '{held[:-1]}' where {_article(slot)} is needed"
                 )
             if held in _SCALAR_TYPES and held != slot:
                 advice = self._bare_hint(slot) or f"convert it with {_python_type(slot).split('[')[0]}()"
                 raise UnsupportedFeatureError(
-                    f"{ast.unparse(expr)} is {_article(held)} where {_article(slot)} is declared; {advice}"
+                    f"{ast.unparse(getattr(expr, 'shown', expr))} is {_article(held)} where {_article(slot)} is declared; {advice}"
                 )
             return
         if _is_container_type(slot) and not slot.startswith(_literal_kind(expr)):
             kind = {"vec_": "list", "map_": "dict", "set_": "set"}[_literal_kind(expr)]
-            raise UnsupportedFeatureError(f"{ast.unparse(expr)} is a {kind} where {_article(slot)} is declared")
+            raise UnsupportedFeatureError(
+                f"{ast.unparse(getattr(expr, 'shown', expr))} is a {kind} where {_article(slot)} is declared"
+            )
         key, element = _literal_slots(slot)
         if isinstance(expr, (ast.List, ast.Set)) and element:
             for item in expr.elts:
@@ -4868,7 +4980,7 @@ class MultiGenPythonToCConverter:
             held = _canonical_type(self._value_type(expr))
             if (_is_container_type(held) or held in _SCALAR_TYPES) and held != slot:
                 raise UnsupportedFeatureError(
-                    f"{ast.unparse(expr)} is {_article(held)} where {_article(slot)} is declared"
+                    f"{ast.unparse(getattr(expr, 'shown', expr))} is {_article(held)} where {_article(slot)} is declared"
                     + (f"; {hint}" if (hint := self._bare_hint(slot)) else "")
                 )
 
@@ -4902,7 +5014,7 @@ class MultiGenPythonToCConverter:
         )
 
     def _compare_structs(self, expr: ast.Compare, struct: str) -> str:
-        """Compare two dataclass or NamedTuple values field by field, as their generated __eq__ does."""
+        """Compare two dataclass values field by field, as their generated __eq__ does."""
         name = struct.rstrip("*")
         info = self.defined_structs.get(name, {})
         op = expr.ops[0]
@@ -4923,7 +5035,7 @@ class MultiGenPythonToCConverter:
         if not isinstance(op, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)) or other != struct:
             raise UnsupportedFeatureError(f"{ast.unparse(expr)} is not supported")
         left, right = self._convert_expression(expr.left), self._convert_expression(expr.comparators[0])
-        if identity or not (by_fields or info.get("is_namedtuple")):
+        if identity or not by_fields:
             # Python compares plain instances, and `is` compares any, by identity: the shared pointer.
             if not struct.endswith("*"):
                 raise UnsupportedFeatureError(f"{ast.unparse(expr)} compares '{name}' values by identity")
@@ -5474,6 +5586,11 @@ class MultiGenPythonToCConverter:
             test = tests.get(type(expr.ops[0]))
             if test is None:
                 raise UnsupportedFeatureError(f"Unsupported string comparison: {type(expr.ops[0])}")
+            if test in ("==", "!="):
+                for value, text, node in ((left, right, expr.comparators[0]), (right, left, expr.left)):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 16:
+                        same = f"mgen_str_is({value}, {text}, {len(node.value.encode())})"
+                        return same if test == "==" else f"(!{same})"
             return f"(strcmp({left}, {right}) {test} 0)"
 
         # Use standard operator mapping from converter_utils
@@ -5586,11 +5703,33 @@ class MultiGenPythonToCConverter:
     def _element_copy(c_type: str, element: str) -> str:
         return f"cstr_clone({element})" if c_type in _CSTR_CONTAINERS else element
 
-    def _merge_dicts(self, target: str, c_type: str, sources: list[ast.expr]) -> str:
-        """Return C that stores the entries of each dict in the dict lvalue `target`, in order."""
-        binds: list[str] = []
+    def _merged_dicts(self, expr: ast.BinOp) -> str | None:
+        """Convert `a | b | c` of dicts as one new dict, or return None if they are something else."""
+        operands: list[ast.expr] = []
+        left: ast.expr = expr
+        while isinstance(left, ast.BinOp) and isinstance(left.op, ast.BitOr):
+            operands.insert(0, left.right)
+            left = left.left
+        operands.insert(0, left)
+        c_type = next((self._value_type(o) for o in operands if not _is_empty(o)), "")
+        if not c_type.startswith("map_"):
+            return None
+        result = self._generate_temp_var_name("merged")
+        if hasattr(expr, IN_TURN):  # A later value may raise, so the new dict has an owner first.
+            merge = self._merge_dicts(f"(*{result})", c_type, operands)
+            made = _address(_typed("{0}", c_type))
+            return f"(*({{ {c_type}* {result} = {made}; {merge}; {result}; }}))"
+        merge = self._merge_dicts(result, c_type, operands, together=2)
+        return _box_temp(c_type, f"({{ {c_type} {result} = {{0}}; {merge}; {result}; }})")
+
+    def _merge_dicts(self, target: str, c_type: str, sources: list[ast.expr], together: int = 1) -> str:
+        """Return C that stores the entries of each dict in the dict lvalue `target`, in order.
+
+        The first `together` dicts are evaluated before any is stored, as the operands of `|` are.
+        """
+        done: list[str] = []
         steps: list[str] = []
-        for source in sources:
+        for at, source in enumerate(sources):
             if _is_empty(source):
                 continue
             if (given := self._value_type(source)) != c_type:
@@ -5598,11 +5737,14 @@ class MultiGenPythonToCConverter:
                     f"`|` takes dicts of one type: {ast.unparse(source)} is a {_python_type(given) or 'value'} "
                     f"where a {_python_type(c_type)} is needed"
                 )
-            held = self._convert_expression(self._hold(source, binds))
+            held = self._convert_expression(self._hold(source, done))
             header, key, value = self._map_iteration(c_type, held)
             stored = _stored(value, (_entry_types(c_type) or ("", ""))[1])
             steps.append(f"{header} {c_type}_insert_or_assign({_address(target)}, {key}, {stored});")
-        return f"({{ {' '.join(binds + steps)} }})"
+            if at + 1 >= together:
+                done += steps
+                steps = []
+        return f"({{ {' '.join(done + steps)} }})"
 
     def _set_operands(self, nodes: list[ast.expr], binds: list[str]) -> tuple[str, list[ast.Name]] | None:
         """Bind two sets of one type in order; None if neither is a set, or their types differ."""
@@ -5729,7 +5871,7 @@ class MultiGenPythonToCConverter:
         """Return the converter's type label for an expression's value."""
         if isinstance(expr, ast.BinOp):
             repeated = self._repeated_list(expr)
-            named = repeated[0] if repeated else expr.right if _empty_call(expr.left) else expr.left
+            named = repeated[0] if repeated else expr.right if _is_empty(expr.left) else expr.left
             if _is_container_type(held := self._value_type(named)):
                 return held
         if self._is_bool_expr(expr):
@@ -5821,6 +5963,17 @@ class MultiGenPythonToCConverter:
                 flags = f"{ast.unparse(wanted)}, {'true' if more.value else 'false'}"  # type: ignore[attr-defined]
                 check = f'multigen_check_arguments({size}, {flags}, "{shown.value}");'  # type: ignore[attr-defined]
                 return self._after([check], self._convert_expression(read), read)
+            if func_name == CHECKED:
+                test, value = expr.args
+                return self._after(
+                    [f"(void)({self._convert_expression(test)});"], self._convert_expression(value), value
+                )
+            if func_name == KEYWORD:
+                return f"multigen_check_keyword({', '.join(map(self._convert_expression, expr.args))})"
+            if func_name in (GIVEN, ABSENT):
+                source, *texts = expr.args
+                given = self._convert_expression(ast.Compare(texts[0], [ast.In()], [source]))
+                return f"multigen_check_{func_name.removeprefix('mgen_')}({given}, {', '.join(map(self._convert_expression, texts))})"
             if func_name in (MATCHES, RAN):  # It stores a value.
                 return f"({{ (void)({self._convert_expression(expr.args[0])}); true; }})"
             if cast_to(expr) or func_name == CLASS_NAME or func_name.startswith(IS):
@@ -5851,30 +6004,17 @@ class MultiGenPythonToCConverter:
             # Check if this is a class instantiation
             if func_name in self.defined_structs:
                 struct_info = self.defined_structs[func_name]
-                fields = struct_info.get("is_dataclass") or struct_info.get("is_namedtuple")
+                fields = struct_info.get("is_dataclass")
                 slots = list(struct_info["given"].values()) if fields else self._param_types.get(f"{func_name}_new", [])
                 for index, (value, slot) in enumerate(zip(expr.args, slots)):
                     self._refuse_mistyped(value, slot)
-                    if _is_container_type(slot) and not struct_info.get("is_namedtuple"):
+                    if _is_container_type(slot):
                         args[index] = _stored(self._coerce(value, args[index], slot), slot)
                 # Check if it's a dataclass
                 if struct_info.get("is_dataclass"):
                     # Dataclass instantiation: ClassName() -> make_ClassName()
                     args_str = ", ".join(args)
                     return f"make_{func_name}({args_str})"
-                elif struct_info.get("is_namedtuple"):
-                    # NamedTuple instantiation: ClassName() -> (ClassName){...}
-                    # Use C99 compound literal syntax. Copies share each str, so none of them can free it.
-                    args = [
-                        f"multigen_strdup({code})"
-                        if slot == "char*" and not isinstance(node, ast.Constant)
-                        else self._reference(code, slot)
-                        if self._is_counted(slot)
-                        else code
-                        for node, code, slot in zip(expr.args, args, slots)
-                    ]
-                    args_str = ", ".join(args)
-                    return f"({func_name}){{{args_str}}}"
                 else:
                     # Regular class instantiation: ClassName() -> ClassName_new()
                     args_str = ", ".join(args)
@@ -5922,8 +6062,7 @@ class MultiGenPythonToCConverter:
                     if held not in ("int", "bool"):
                         return self._truth_of(args[0], held, expr.args[0])
                 if func_name == "len" and len(expr.args) == 1 and self._is_string_type(expr.args[0]):
-                    # Any str expression, not only a typed local; Python counts code points.
-                    return f"multigen_str_len({args[0]})"
+                    return self._str_length(expr.args[0], args[0])  # Any str expression, not only a typed local.
                 if func_name == "len" and len(expr.args) == 1 and _builds_container(expr.args[0]):
                     return self._len_of_call(expr.args[0], args[0])
                 if (
@@ -5966,7 +6105,7 @@ class MultiGenPythonToCConverter:
         if held == "char*":
             size = self._convert_expression(ast.Call(ast.Name("len", ast.Load()), [expr.args[0]], []))
             return f"multigen_check_unpack({size}, {ast.unparse(expr.args[1])}, {'true' if len(expr.args) > 2 else 'false'})"
-        if held[:-1] not in self._tuples.elements:
+        if not self.is_row(held):
             raise UnsupportedFeatureError(f"unpacking {_article_of(held.rstrip('*'))}: use a tuple or a list")
         if not self._may_be_none(expr.args[0]) or getattr(expr.args[0], "known", False):
             return "(void)0"
@@ -6100,8 +6239,7 @@ class MultiGenPythonToCConverter:
             if container_type and _is_container_type(container_type):
                 return f"{container_type}_size({_address(container_name)})"
             elif container_type and container_type in ("char*", "const char*", "string"):
-                # Python counts code points, not UTF-8 bytes.
-                return f"multigen_str_len({container_name})"
+                return self._str_length(nodes[0], container_name)
             raise UnsupportedFeatureError(f"len() of {ast.unparse(nodes[0])} is not supported: its type is unknown")
         elif func_name == "bool":
             return f"multigen_bool_int({args[0]})"
@@ -6153,7 +6291,7 @@ class MultiGenPythonToCConverter:
             shown = ast.unparse(getattr(expr, "shown", expr))
             raise UnsupportedFeatureError(f"{shown} is not supported: {func_name}() takes {takes}")
         if (keys := self._sort_keys(expr)) is not None:
-            return self._keyed_extreme(func_name, expr.args[0], args[0], keys)
+            return self._keyed_extreme(func_name, expr, args[0], keys)
         result = self._generate_temp_var_name(func_name)
         sign = "<" if func_name == "min" else ">"
 
@@ -6182,11 +6320,20 @@ class MultiGenPythonToCConverter:
                 f"{result} = {step}; {result}; }})"
             )
         return (
-            f'({{ {bind}if ({size} == 0) mgen_throw(MGEN_ERROR_VALUE, "{func_name}() iterable argument is empty"); '
+            f"({{ {bind}{self._check_several(func_name, expr, c_type, size)}"
+            f'if ({size} == 0) mgen_throw(MGEN_ERROR_VALUE, "{func_name}() iterable argument is empty"); '
             f"{c_type} {result} = {_element_read(vec_type, f'{vec_type}_at(&{container}, 0)')}; "
             f"for (size_t {index} = 1; {index} < {size}; {index}++) "
             f"if ({wins(item)}) {result} = {item}; {final}; }})"
         )
+
+    @staticmethod
+    def _check_several(func_name: str, call: ast.Call, c_type: str, size: str) -> str:
+        """Return the check that `max(*xs)` has two values or more: `max(x)` reads x as a list."""
+        if not hasattr(call, "several"):
+            return ""
+        shown = f'"{_python_type(c_type)}"' if c_type in _SCALAR_TYPES - {"char*"} else "NULL"
+        return f'multigen_check_several({size}, "{func_name}", {shown}); '
 
     def _convert_print_call(
         self, ast_args: list[ast.expr], converted_args: list[str], keywords: list[ast.keyword]
@@ -6392,6 +6539,8 @@ class MultiGenPythonToCConverter:
 
         obj_expr = expr.func.value
         method_name = expr.func.attr
+        if (store := getattr(expr, "splice", None)) and not self._is_list_type(obj_expr):
+            raise UnsupportedFeatureError(f"{ast.unparse(store)}: assigning to a slice is only supported on a list")
         if method_name == "clear" and hasattr(expr, "is_delete") and not self._is_list_type(obj_expr):
             raise UnsupportedFeatureError(f"del {ast.unparse(obj_expr)}[...] with a slice is only supported on a list")
 
@@ -6644,6 +6793,9 @@ class MultiGenPythonToCConverter:
 
             return self._push(vec_type, _address(obj), arg_str)
 
+        elif method_name == "extend" and hasattr(call, "splice"):
+            return self._store_slice(obj, vec_type, args, ast_args)
+
         elif method_name == "extend":
             if len(args) != 1:
                 raise UnsupportedFeatureError("list.extend() requires exactly one argument")
@@ -6751,14 +6903,55 @@ class MultiGenPythonToCConverter:
             if not self._is_bool_expr(given):
                 self._refuse_mistyped(given, "int")
         xs, count = self._generate_temp_var_name("list"), self._generate_temp_var_name("count")
-        gone = f"{xs}->data[{xs}->size + {count}]"
-        drop = f"cstr_drop(&{gone})" if vec_type == "vec_cstr" else ""
-        if self._is_counted(removed := _ELEMENT_OF_CONTAINER[vec_type]):
-            drop = f"{'mgen_box_release' if _is_container_type(removed) else 'mgen_release'}({gone})"
+        drop = self._drop_element(vec_type, f"{xs}->data[{xs}->size + {count}]")
         return (
             f"({{ {vec_type}* {xs} = &{obj}; long long {count} = multigen_cut({xs}->data, {vec_type}_size({xs}), "
             f"sizeof *{xs}->data, {', '.join(args)}); {xs}->size -= {count}; "
             f"{f'while ({count}-- > 0) {drop};' if drop else ''} }})"
+        )
+
+    def _drop_element(self, vec_type: str, element: str) -> str:
+        """Return the expression that frees what an element of a list holds, or "" if it holds nothing."""
+        if vec_type == "vec_cstr":
+            return f"cstr_drop(&{element})"
+        if self._is_counted(held := _ELEMENT_OF_CONTAINER[vec_type]):
+            return f"{'mgen_box_release' if _is_container_type(held) else 'mgen_release'}({element})"
+        return ""
+
+    def _store_slice(self, obj: str, vec_type: str, args: list[str], ast_args: list[ast.expr]) -> str:
+        """Convert `xs[i:j:k] = ys`. The new elements are copied first: `ys` may be `xs` or hold what is replaced."""
+        value = ast_args[0]
+        for given in (ast_args[2], ast_args[4], ast_args[5]):
+            if not self._is_bool_expr(given):
+                self._refuse_mistyped(given, "int")
+        empty = isinstance(value, ast.List) and not value.elts
+        if not empty:
+            given_type = self._value_type(value)
+            if given_type.startswith(("map_", "set_")) or given_type == "char*" or self.is_row(given_type):
+                shown = ast.unparse(value)
+                raise UnsupportedFeatureError(f"Assigning {shown} to a slice is not supported: use list({shown})")
+            self._refuse_mistyped(value, vec_type)
+            if self._value_type(value) != vec_type:
+                raise UnsupportedFeatureError(f"{ast.unparse(value)} is not a {_python_type(vec_type)}")
+        ys, xs, new, first, count, step, k, size = (
+            self._generate_temp_var_name(name)
+            for name in ("values", "list", "new", "first", "count", "step", "k", "size")
+        )
+        code = "NULL" if empty else _address(self._coerce(value, args[0], vec_type))
+        drop = self._drop_element(vec_type, f"{xs}->data[{first} + {k} * {step}]")
+        copied = self._element_copy(vec_type, f"{ys}->data[{k}]")
+        return (
+            f"({{ {'' if empty else f'const {vec_type}* {ys} = {code}; '}{vec_type}* {xs} = &{obj}; "
+            f"long long {size}, {first}, {step} = {args[5]}, {count} = multigen_slice_adjust({vec_type}_size({xs}), "
+            f"{', '.join(args[1:5])}, {step}, &{first}); "
+            f"multigen_check_splice({step}, {count}, {'0' if empty else f'{vec_type}_size({ys})'}); "
+            f"{vec_type} {new} = {{0}}; "
+            + ("" if empty else f"for (long long {k} = 0; {k} < {ys}->size; {k}++) {vec_type}_push(&{new}, {copied}); ")
+            + (f"for (long long {k} = 0; {k} < {count}; {k}++) {drop}; " if drop else "")
+            + f"if (({size} = {xs}->size - {count} + {new}.size) > {vec_type}_capacity({xs})) "
+            f"{vec_type}_reserve({xs}, {size} + {size} / 2); "
+            f"{xs}->size += multigen_splice({xs}->data, {xs}->size, sizeof *{xs}->data, {first}, {count}, {step}, "
+            f"{new}.data, {new}.size); {new}.size = 0; {vec_type}_drop(&{new}); }})"
         )
 
     @staticmethod
@@ -6884,9 +7077,9 @@ class MultiGenPythonToCConverter:
             "multigen_compare_rows",
         )
 
-    def _keyed_extreme(self, func_name: str, source: ast.expr, code: str, keys: ast.ListComp) -> str:
+    def _keyed_extreme(self, func_name: str, call: ast.Call, code: str, keys: ast.ListComp) -> str:
         """Convert min() or max() with key=: the first element whose key is the smallest or largest."""
-        vec_type = self._list_arg(source, "")[0]
+        vec_type = self._list_arg(call.args[0], "")[0]
         element = _subscript_type(vec_type) or ""
         items, held, at = (self._generate_temp_var_name(n) for n in ("items", "keys", "at"))
         key_type, made, compare = self._key_list(items, vec_type, keys)
@@ -6895,7 +7088,8 @@ class MultiGenPythonToCConverter:
         # The list may be a temporary, or lose the element later in the statement.
         read = f"mgen_str_copy({read})" if element == "char*" else self._hold_for_statement(element, read)
         chosen = (
-            f"({{ {vec_type}* {items} = {_address(code)}; if ({size} == 0) mgen_throw(MGEN_ERROR_VALUE, "
+            f"({{ {vec_type}* {items} = {_address(code)}; "
+            f"{self._check_several(func_name, call, element, size)}if ({size} == 0) mgen_throw(MGEN_ERROR_VALUE, "
             f'"{func_name}() iterable argument is empty"); {key_type}* {held} = {_address(made)}; '
             f"size_t {at} = multigen_best_key({held}->data, (size_t){size}, sizeof *{held}->data, "
             f"{compare}, {'true' if func_name == 'max' else 'false'}); {_stored(read, element)}; }})"
@@ -7251,6 +7445,9 @@ class MultiGenPythonToCConverter:
             return self._set_type(element_type)
         elif isinstance(expr, ast.Call):
             # Check for method calls that return specific types
+            if isinstance(expr.func, ast.Attribute) and expr.func.attr == "_replace":
+                if self.is_row(row := self._known_type(expr.func.value) or ""):
+                    return row
             if isinstance(expr.func, ast.Attribute):
                 method_name = expr.func.attr
                 if (math_name := self._math_name(expr.func)) is not None:
@@ -7314,13 +7511,13 @@ class MultiGenPythonToCConverter:
                     return held if kept else f"{to}*"
                 if func_name == UNPACK:
                     return "void"
-                if func_name == SPREAD:
-                    return self._known_type(expr.args[3])
-                if func_name in (MATCHES, RAN):
+                if func_name in (SPREAD, CHECKED):
+                    return self._known_type(expr.args[3 if func_name == SPREAD else 1])
+                if func_name in (MATCHES, RAN, KEYWORD, GIVEN, ABSENT):
                     return "bool"
                 if func_name == REST:
                     held = self._known_type(expr.args[0]) or ""
-                    if held[:-1] in self._tuples.elements:
+                    if self.is_row(held):
                         held = list(self.defined_structs[held[:-1]]["attributes"].values())[expr.args[1].value]  # type: ignore[attr-defined]
                         return self._comprehension_vec_type(held)
                     return "vec_cstr" if held == "char*" else held if held.startswith("vec_") else None
@@ -8510,7 +8707,7 @@ class MultiGenPythonToCConverter:
         if (dotted := self._stdlib_attribute(expr)) is not None:
             raise UnsupportedFeatureError(f"{dotted} is not supported")
         obj = self._convert_expression(expr.value)
-        if expr.attr.startswith(FIELD) and self._struct_of(expr.value) in self._tuples.elements:
+        if expr.attr.startswith(FIELD) or hasattr(expr, "by_position"):
             if (failure := getattr(expr, "failure", None)) is not None and self._may_be_none(expr.value):
                 obj = f"MGEN_SOME_OR({obj}, {failure})"
             member = f"({obj})->{expr.attr}" if obj.startswith("*") else f"{obj}->{expr.attr}"
@@ -8540,7 +8737,10 @@ class MultiGenPythonToCConverter:
         if self._is_string_type(expr.value):
             self.includes_needed.add('#include "multigen_string_ops.h"')
             index_code = self._convert_expression(expr.slice)
-            return f"multigen_str_index({self._convert_expression(expr.value)}, {index_code})"
+            text = self._convert_expression(expr.value)
+            if known := self._text_description(expr.value, text):
+                return f"(char*)mgen_text_index({known}, {text}, {index_code})"
+            return f"(char*)multigen_str_index({text}, {index_code})"
 
         # Handle both Python 3.8 (with ast.Index) and Python 3.9+ (without ast.Index)
         if hasattr(ast, "Index") and isinstance(expr.slice, ast.Index):  # Python < 3.9
@@ -8632,6 +8832,8 @@ class MultiGenPythonToCConverter:
                 return f"multigen_str_slice_step({obj}, {lo_hi}, {step})"
             start = self._convert_expression(slice_obj.lower) if slice_obj.lower else "0"
             stop = self._convert_expression(slice_obj.upper) if slice_obj.upper else "LLONG_MAX"
+            if known := self._text_description(expr.value, obj):
+                return f"mgen_text_slice({known}, {obj}, {start}, {stop})"
             return f"multigen_str_slice({obj}, {start}, {stop})"
 
         if not c_type or not c_type.startswith("vec_"):
@@ -8717,7 +8919,7 @@ class MultiGenPythonToCConverter:
         while is_lone(field) and isinstance(value, ast.Call) and called(value) in ("str", "repr", REPR):
             value = value.args[0]
         held = (self._known_type(value) or "").rstrip("*") if is_lone(field) else ""
-        if held in self._tuples.elements or self.defined_structs.get(held, {}).get("is_namedtuple"):
+        if held in self._tuples.elements or held in self.named_tuples:
             raise UnsupportedFeatureError(
                 f"`%` with the tuple {ast.unparse(value)}: write its elements, or use an f-string"
             )
@@ -8830,16 +9032,15 @@ class MultiGenPythonToCConverter:
                 raise UnsupportedFeatureError(
                     f"'{class_name}' inherits from '{base}': only one of them is a dataclass, which is not supported"
                 )
-        if (self._is_dataclass(node) or self._is_namedtuple(node)) and self._has_init(node):
+        if self._is_dataclass(node) and self._has_init(node):
             raise UnsupportedFeatureError(f"'{class_name}' defines __init__; it would replace the generated one")
-        if self._is_dataclass(node) or self._is_namedtuple(node):
+        if self._is_dataclass(node):
             fields = {**inherited, **self._extract_dataclass_fields(node)}
             self.defined_structs[class_name] = {
                 "instance_vars": fields,
                 "attributes": fields,
                 "given": {f: t for f, t in fields.items() if self._field_holds(class_name, f, "init")},
-                "is_dataclass": self._is_dataclass(node),
-                "is_namedtuple": self._is_namedtuple(node),
+                "is_dataclass": True,
             }
         else:
             fields = self._extract_instance_variables(node)
@@ -8892,7 +9093,7 @@ class MultiGenPythonToCConverter:
         elif info.get("is_dataclass"):
             fields = ", ".join(f"{_slot_type(c_type)} {name}" for name, c_type in info["given"].items())
             prototypes.append(f"{node.name}* make_{node.name}({fields or 'void'});")
-        elif not info.get("is_dataclass") and not info.get("is_namedtuple") and not self._has_init(node):
+        elif not self._has_init(node):
             prototypes.append(f"{node.name}* {node.name}_new(void);")
         for method in self._translated_methods(node):
             signature, return_type = self._method_signature(node.name, method)
@@ -8906,10 +9107,9 @@ class MultiGenPythonToCConverter:
         """Convert a class's constructor and methods; its struct is emitted by _register_class."""
         info = self.defined_structs[node.name]
         parts = []
-        if info.get("is_dataclass") or info.get("is_namedtuple"):
+        if info.get("is_dataclass"):
             # The generated constructor takes the fields; methods are translated as for any class.
-            if info.get("is_dataclass"):
-                parts.append(self._generate_dataclass_constructor(node.name, info["given"]))
+            parts.append(self._generate_dataclass_constructor(node.name, info["given"]))
             parts.extend(self._generate_method(node.name, m) for m in self._translated_methods(node))
             return "\n\n".join(parts)
         if self._separate_init(node.name):
@@ -9131,6 +9331,8 @@ class MultiGenPythonToCConverter:
         if instance_vars:
             for var_name, var_type in instance_vars.items():
                 lines.append(f"    {_slot_type(var_type)} {var_name};")
+                if var_type == "char*" and var_name in self._described_fields:
+                    lines.append(f"    mgen_text_t mgen_text_{var_name};")
         elif class_name not in self._shared_classes:
             # Empty struct needs at least one member in C
             lines.append("    char _dummy;  // Empty struct placeholder")
@@ -9230,29 +9432,6 @@ class MultiGenPythonToCConverter:
             # Handle @dataclass(...) with arguments
             elif isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name):
                 if decorator.func.id == "dataclass":
-                    return True
-        return False
-
-    def _is_namedtuple(self, node: ast.ClassDef) -> bool:
-        """Check if class inherits from NamedTuple.
-
-        Args:
-            node: Class definition node
-
-        Returns:
-            True if class inherits from NamedTuple
-
-        Example:
-            class Point(NamedTuple):
-                x: int
-                y: int
-        """
-        for base in node.bases:
-            if isinstance(base, ast.Name):
-                if base.id == "NamedTuple":
-                    return True
-            elif isinstance(base, ast.Attribute):
-                if base.attr == "NamedTuple":
                     return True
         return False
 

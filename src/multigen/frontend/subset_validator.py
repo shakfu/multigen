@@ -837,7 +837,7 @@ class StaticPythonSubsetValidator:
             name="Named Tuples",
             tier=SubsetTier.TIER_2_STRUCTURED,
             status=FeatureStatus.FULLY_SUPPORTED,
-            description="NamedTuple classes mapped to C structs",
+            description="NamedTuple classes with typed fields; C also takes defaults, methods and containers",
             ast_nodes=[ast.ClassDef],
             matcher=self._matches_namedtuple,
             priority=2,
@@ -1183,6 +1183,8 @@ class StaticPythonSubsetValidator:
 
     def _validate_namedtuple(self, node: ast.ClassDef) -> bool:
         """Validate namedtuple constraints. The matcher has established the base class."""
+        if FORM_INSTANCE_FIELD in self.permitted_forms:  # The backend translates it as a dataclass.
+            return self._validate_dataclass(node)
         # Validate all fields have type annotations and no methods
         for stmt in node.body:
             if isinstance(stmt, ast.AnnAssign):

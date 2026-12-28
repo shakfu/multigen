@@ -1,7 +1,8 @@
-"""`default=` of min and max, and `d.popitem()`, rewritten as other Python before the conversion.
+"""`default=` of min and max, `d.popitem()`, `{**a}` and `xs[i:j] = ys`, rewritten before the conversion.
 
 `max(xs, default=v)` becomes `max(xs) if xs else v`. Values that are not plain names are bound with `:=` first, so each
-runs once and in Python's order. `d.popitem()` becomes the pair `(<last key>, d.pop(<last key>))`.
+runs once and in Python's order. `{**a, "k": v}` and `dict(a, k=v)` become `a | {"k": v}`. `d.popitem()` becomes the pair `(<last key>, d.pop(<last key>))`.
+`xs[i:j] = ys` becomes a call of `xs.extend(ys, ...)` that is marked `splice`, so it reads `ys` as extend() does.
 """
 
 from __future__ import annotations
@@ -13,17 +14,18 @@ from .inheritance import refusal
 from .tuple_values import called
 from .unbound_names import RAN
 
+IN_TURN = "in_turn"  # Marks a `|` made from a dict display, which stores each part before it evaluates the next.
 LAST_KEY = "last_key"  # Marks `list(d)[-1]`, which is read from the end of the dict, without the list.
 _LAZY = {"range", "enumerate", "zip", "map", "filter", "reversed"}
 _VIEWS = {"keys", "values", "items"}
 
 
-def _is_plain(expr: ast.expr) -> bool:
+def is_plain(expr: ast.expr) -> bool:
     """Report whether an expression can be evaluated twice, or not at all, without a difference."""
     if isinstance(expr, ast.UnaryOp):
-        return _is_plain(expr.operand)
+        return is_plain(expr.operand)
     if isinstance(expr, ast.Tuple):
-        return all(map(_is_plain, expr.elts))
+        return all(map(is_plain, expr.elts))
     if called(expr) == "float" and isinstance(expr, ast.Call):
         return all(isinstance(a, ast.Constant) and a.value in ("inf", "-inf", "nan") for a in expr.args)
     return isinstance(expr, ast.Constant) or _is_path(expr)
@@ -39,6 +41,9 @@ class _ShortForms(ast.NodeTransformer):
     def __init__(self, tree: ast.Module) -> None:
         self._defined = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
         self._count = 0
+        imports = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        imports |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        self._collections = "collections" in imports  # A dict may be a Counter, whose `|` differs.
         self._unnamed = 0  # Greater than 0 where Python or the backend does not take `:=`.
 
     def _visit_unnamed(self, node: ast.AST) -> ast.AST:
@@ -64,15 +69,73 @@ class _ShortForms(ast.NodeTransformer):
         self.generic_visit(node)
         return node
 
+    def visit_Assign(self, node: ast.Assign) -> ast.stmt:
+        self.generic_visit(node)
+        target, value = node.targets[0], node.value
+        if len(node.targets) > 1 or not isinstance(target, ast.Subscript) or not isinstance(target.slice, ast.Slice):
+            return node
+        shown = copy.deepcopy(node)
+        part = target.slice
+        if isinstance(value, ast.Tuple):
+            value = ast.List(value.elts, ast.Load())
+        elif isinstance(value, ast.GeneratorExp):
+            value = ast.ListComp(value.elt, value.generators)
+        elif called(value) in _LAZY or isinstance(value, (ast.Set, ast.Dict)) or self._whole(value) is not value:
+            value = ast.Call(ast.Name("list", ast.Load()), [value], [])
+        given: list[ast.expr] = [value]
+        for bound in (part.lower, part.upper):  # Whether it is given, and its value.
+            given += [ast.Constant(bound is not None), bound or ast.Constant(0)]
+        given.append(part.step or ast.Constant(1))
+        func = ast.Attribute(target.value, "extend", ast.Load())
+        setattr(func, "reads", (0, -1, 2, 4, 5))  # noqa: B010 - Python reads the value first.
+        call = ast.Call(func, given, [])
+        setattr(call, "splice", shown)  # noqa: B010
+        return ast.fix_missing_locations(ast.copy_location(ast.Expr(call), node))
+
+    def visit_Dict(self, node: ast.Dict) -> ast.expr:
+        self.generic_visit(node)
+        return self._merged(node, node)
+
+    def _merged(self, node: ast.Dict, shown: ast.expr) -> ast.expr:
+        """Return `{**a, "k": v}` as `a | {"k": v}`."""
+        if None not in node.keys:
+            return node
+        parts: list[ast.expr] = []
+        for key, value in zip(node.keys, node.values):
+            if key is None and not isinstance(value, ast.Dict):
+                parts.append(ast.Call(ast.Name("dict", ast.Load()), [value], []) if self._collections else value)
+                continue
+            entries = value if key is None and isinstance(value, ast.Dict) else ast.Dict([key], [value])
+            if parts and isinstance(parts[-1], ast.Dict):
+                parts[-1].keys += entries.keys
+                parts[-1].values += entries.values
+            else:
+                parts.append(entries)
+        made = parts[0]
+        if len(parts) == 1 and not isinstance(made, (ast.Dict, ast.Call)):
+            made = ast.Call(ast.Name("dict", ast.Load()), [made], [])
+        for part in parts[1:]:
+            made = ast.BinOp(made, ast.BitOr(), part)
+        setattr(made, "shown", shown)  # noqa: B010
+        if isinstance(made, ast.BinOp):
+            setattr(made, IN_TURN, True)  # noqa: B010
+        return ast.fix_missing_locations(ast.copy_location(made, node))
+
     def visit_Call(self, node: ast.Call) -> ast.expr:
         self.generic_visit(node)
+        if called(node) == "dict" and "dict" not in self._defined and node.keywords and len(node.args) < 2:
+            keys = [None if k.arg is None else ast.Constant(k.arg) for k in node.keywords]
+            whole = ast.Dict([*(None for _ in node.args), *keys], [*node.args, *(k.value for k in node.keywords)])
+            return ast.fix_missing_locations(ast.copy_location(self._merged(whole, node), node))
         if self._pops_item(node):
             pair = ast.Tuple(list(self._popped(node)), ast.Load())
             return ast.fix_missing_locations(ast.copy_location(pair, node))
         given = [k for k in node.keywords if k.arg == "default"]
         if called(node) not in ("min", "max") or called(node) in self._defined or not given or len(node.args) != 1:
             return node
-        if self._unnamed and not (_is_plain(given[0].value) and _is_path(self._whole(node.args[0]))):
+        if isinstance(node.args[0], ast.Starred):
+            raise refusal(node, f"{ast.unparse(node)}: Python takes default= only with one iterable, without `*`")
+        if self._unnamed and not (is_plain(given[0].value) and _is_path(self._whole(node.args[0]))):
             text = f"{ast.unparse(node)}: bind the values to variables first, or compute this in a function"
             raise refusal(node, text)
         shown = copy.deepcopy(node)
@@ -122,7 +185,7 @@ class _ShortForms(ast.NodeTransformer):
 
     def _with_default(self, node: ast.Call, source: ast.expr, default: ast.expr) -> ast.expr:
         tests: list[ast.expr] = []
-        plain = _is_plain(default)
+        plain = is_plain(default)
         whole = self._whole(source)
         if not (_is_path(whole) and plain):
             if isinstance(source, ast.GeneratorExp):

@@ -518,6 +518,43 @@ long long multigen_cut(void* data, long long length, size_t width, bool has_star
     return count;
 }
 
+long long multigen_splice(void* data, long long length, size_t width, long long first, long long count, long long step,
+                          const void* added, long long added_count) {
+    char* base = data;
+    if (step == 1) {
+        char* at = base + (size_t)first * width;
+        size_t after = (size_t)(length - first - count) * width;
+        if (after) memmove(at + (size_t)added_count * width, at + (size_t)count * width, after);
+        if (added_count) memcpy(at, added, (size_t)added_count * width);
+        return added_count - count;
+    }
+    for (long long k = 0; k < count; k++) {
+        memcpy(base + (size_t)(first + k * step) * width, (const char*)added + (size_t)k * width, width);
+    }
+    return 0;
+}
+
+void multigen_check_splice(long long step, long long count, long long added) {
+    if (step == 1 || count == added) return;
+    char message[120];
+    snprintf(message, sizeof(message), "attempt to assign sequence of size %lld to extended slice of size %lld", added,
+             count);
+    mgen_raise(MGEN_ERROR_VALUE, message);
+}
+
+void multigen_check_several(size_t count, const char* function, const char* type) {
+    if (count > 1) return;
+    char message[120];
+    if (count == 0) {
+        snprintf(message, sizeof(message), "%s expected at least 1 argument, got 0", function);
+    } else if (type) {
+        snprintf(message, sizeof(message), "'%s' object is not iterable", type);
+    } else {
+        mgen_unsupported("min(*xs) or max(*xs) of one value, which Python reads as an iterable");
+    }
+    mgen_raise(MGEN_ERROR_TYPE, message);
+}
+
 void multigen_missing_text(const char* repr) {
     mgen_raise(MGEN_KEY_ERROR, repr);
 }
@@ -1045,6 +1082,47 @@ void print_float(double value) {
 
 void print_string(const char* str) {
     printf("%s\n", str ? str : "");
+}
+
+static bool names_include(const char* names, const char* name) {
+    size_t length = strlen(name);
+    for (const char* at = names; length && *at; at += *at == ',') {
+        size_t size = strcspn(at, ",");
+        if (size == length && memcmp(at, name, size) == 0) return true;
+        at += size;
+    }
+    return false;
+}
+
+bool multigen_check_keyword(const char* key, const char* function, const char* taken, const char* allowed) {
+    char message[256];
+    if (names_include(taken, key)) {
+        snprintf(message, sizeof message, "%s() got multiple values for argument '%s'", function, key);
+        mgen_throw(MGEN_ERROR_TYPE, message);
+    }
+    if (*allowed && !names_include(allowed, key)) {
+        snprintf(message, sizeof message, "%s() got an unexpected keyword argument '%s'", function, key);
+        mgen_throw(MGEN_ERROR_TYPE, message);
+    }
+    return true;
+}
+
+bool multigen_check_absent(bool given, const char* name, const char* function) {
+    if (given) {
+        char message[256];
+        snprintf(message, sizeof message, "the dict after `**` gives '%s' of %s() a value of another type", name, function);
+        mgen_unsupported(message);
+    }
+    return true;
+}
+
+bool multigen_check_given(bool given, const char* name, const char* function) {
+    if (!given) {
+        char message[256];
+        snprintf(message, sizeof message, "%s() missing a required argument: '%s'", function, name);
+        mgen_throw(MGEN_ERROR_TYPE, message);
+    }
+    return true;
 }
 
 void multigen_check_arguments(long long size, long long wanted, bool more, const char* function) {

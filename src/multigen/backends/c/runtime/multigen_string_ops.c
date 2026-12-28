@@ -275,16 +275,40 @@ static char* case_string(const char* s, bool lower) {
 char* multigen_str_upper(const char* s) { return case_string(s, false); }
 char* multigen_str_lower(const char* s) { return case_string(s, true); }
 
+// The number of ASCII bytes at the start of s, up to size.
+static size_t ascii_prefix(const char* s, size_t size) {
+    size_t i = 0;
+    for (; i + 8 <= size; i += 8) {
+        uint64_t word;
+        memcpy(&word, s + i, 8);
+        if (word & 0x8080808080808080u) break;
+    }
+    while (i < size && !(s[i] & 0x80)) i++;
+    return i;
+}
+
 long long multigen_str_len(const char* s) {
-    long long n = 0;
+    size_t ascii = ascii_prefix(s, strlen(s));
+    long long n = (long long)ascii;
     unsigned cp;
-    for (const char* p = s; *p; p += utf8_decode(p, &cp)) n++;
+    for (const char* p = s + ascii; *p; p += utf8_decode(p, &cp)) n++;
+    return n;
+}
+
+// The code points in the first size bytes of s.
+static long long cp_count(const char* s, size_t size) {
+    size_t at = ascii_prefix(s, size);
+    long long n = (long long)at;
+    unsigned cp;
+    for (; at < size; at += utf8_decode(s + at, &cp)) n++;
     return n;
 }
 
 // Byte offset of code point index i (0 <= i <= len).
 static size_t cp_offset(const char* s, long long i) {
-    const char* p = s;
+    size_t ascii = i > 16 ? ascii_prefix(s, strnlen(s, (size_t)i)) : 0;
+    const char* p = s + ascii;
+    i -= (long long)ascii;
     unsigned cp;
     while (i-- > 0 && *p) p += utf8_decode(p, &cp);
     return (size_t)(p - s);
@@ -321,19 +345,12 @@ static char* strip_impl(const char* s, const char* chars, bool left, bool right)
         }
     }
     const char* end = start + strlen(start);
-    if (right) {
-        // Scan forward, remembering where the trailing run of strippable code points began.
-        const char* run = end;
-        for (const char* p = start; *p;) {
-            size_t n = utf8_decode(p, &c);
-            if (strip_match(chars, c)) {
-                if (run == end) run = p;
-            } else {
-                run = end;
-            }
-            p += n;
-        }
-        end = run;
+    while (right && end > start) {
+        const char* last = end - 1;
+        while (last > start && (*last & 0xC0) == 0x80) last--;
+        utf8_decode(last, &c);
+        if (!strip_match(chars, c)) break;
+        end = last;
     }
     return dup_range(start, (size_t)(end - start));
 }
@@ -346,6 +363,11 @@ char* multigen_str_lstrip_chars(const char* s, const char* chars) { return strip
 char* multigen_str_rstrip_chars(const char* s, const char* chars) { return strip_impl(s, chars, false, true); }
 
 long long multigen_str_find_range(const char* s, const char* sub, long long start, long long end) {
+    if (start >= 0 && end == LLONG_MAX && *sub) {
+        const char* from = s + cp_offset(s, start);
+        const char* hit = strstr(from, sub);
+        return hit ? start + cp_count(from, (size_t)(hit - from)) : -1;
+    }
     // CPython's ADJUST_INDICES, then "not found" when the window is shorter than sub.
     long long len = multigen_str_len(s);
     if (end > len) end = len;
@@ -450,7 +472,7 @@ const char* multigen_str_split_next(const char** rest, const char* sep, size_t* 
     if (sep) {
         // Exact separator: every occurrence splits, so empty fields are kept.
         if (!*sep) mgen_raise(MGEN_ERROR_VALUE, "empty separator");
-        const char* hit = strstr(field, sep);
+        const char* hit = sep[1] ? strstr(field, sep) : strchr(field, *sep);
         *size = hit ? (size_t)(hit - field) : strlen(field);
         *rest = hit ? hit + strlen(sep) : NULL;
         return field;
@@ -475,13 +497,72 @@ char* multigen_str_char_at(const char* p) {
     return dup_range(p, multigen_str_char_width(p));
 }
 
-char* multigen_str_index(const char* s, long long index) {
-    long long size = multigen_str_len(s);
-    if (index < 0) index += size;
-    if (index < 0 || index >= size) mgen_raise(MGEN_ERROR_INDEX, "string index out of range");
-    const char* p = s + cp_offset(s, index);
+char mgen_ascii_chars[256];
+
+// The character at p, as a string that is a constant or a temporary.
+static const char* char_text(const char* p) {
+    if (!(*p & 0x80)) return mgen_ascii_char(*p);
+    char* made = multigen_str_char_at(p);
+    mgen_temps_add(made, NULL);
+    return made;
+}
+
+const char* multigen_str_index(const char* s, long long index) {
+    if (index < 0) index += multigen_str_len(s);
+    const char* p = index < 0 ? "" : s + cp_offset(s, index);
+    if (!*p) mgen_raise(MGEN_ERROR_INDEX, "string index out of range");
+    return char_text(p);
+}
+
+void mgen_text_measure(mgen_text_t* known, const char* s) {
+    size_t bytes = known->text == s ? known->bytes : strlen(s);
+    if (known->text != s) known->capacity = bytes;
+    size_t ascii = ascii_prefix(s, bytes);
+    known->text = s;
+    known->bytes = bytes;
+    known->length = (long long)ascii + (ascii < bytes ? multigen_str_len(s + ascii) : 0);
+    known->at = (long long)ascii;
+    known->offset = ascii;
+}
+
+// The character at a position that is in the text, found from the nearest one that is known.
+const char* mgen_text_seek(mgen_text_t* known, long long index) {
+    const char* s = known->text;
+    if ((size_t)known->length == known->bytes) return s + index;
+    if (index < known->at / 2) known->at = 0, known->offset = 0;
     unsigned cp;
-    return dup_range(p, utf8_decode(p, &cp));
+    for (; known->at < index; known->at++) known->offset += utf8_decode(s + known->offset, &cp);
+    for (; known->at > index; known->at--) {
+        do known->offset--;
+        while ((s[known->offset] & 0xC0) == 0x80);
+    }
+    return s + known->offset;
+}
+
+const char* mgen_text_index_wide(mgen_text_t* known, long long index) { return char_text(mgen_text_seek(known, index)); }
+
+void mgen_text_append(char* volatile* slot, mgen_text_t* known, const char* more) {
+    char* text = *slot;
+    if (known->text != text) {
+        known->text = text;
+        known->bytes = known->capacity = strlen(text);
+        known->length = -1;
+        known->at = 0;
+        known->offset = 0;
+    }
+    size_t added = strlen(more), bytes = known->bytes + added;
+    bool within = more >= text && more <= text + known->bytes;  // `s += s`
+    size_t from = within ? (size_t)(more - text) : 0;
+    if (bytes > known->capacity) {
+        known->capacity = bytes + bytes / 2;
+        text = realloc(text, known->capacity + 1);
+        if (!text) abort();
+        known->text = *slot = text;
+    }
+    memmove(text + known->bytes, within ? text + from : more, added);
+    text[bytes] = '\0';
+    if (known->length >= 0) known->length += multigen_str_len(text + known->bytes);
+    known->bytes = bytes;
 }
 
 static long long clamp_bound(long long bound, long long size) {
@@ -499,6 +580,15 @@ char* multigen_str_slice(const char* s, long long start, long long stop) {
     if (stop <= start) return multigen_strdup("");
     size_t from = cp_offset(s, start);
     return dup_range(s + from, cp_offset(s + from, stop - start));
+}
+
+char* mgen_text_slice(mgen_text_t* known, const char* s, long long start, long long stop) {
+    long long size = mgen_text_len(known, s);
+    start = clamp_bound(start, size);
+    stop = clamp_bound(stop, size);
+    if (stop <= start) return multigen_strdup("");
+    const char* from = mgen_text_seek(known, start);
+    return dup_range(from, (size_t)(mgen_text_seek(known, stop) - from));
 }
 
 char* multigen_str_slice_step(const char* s, bool has_start, long long start, bool has_stop, long long stop,
@@ -637,12 +727,44 @@ const char* multigen_bool_to_string(bool value) {
     return value ? "true" : "false";
 }
 
+// vsnprintf for a format of texts and %s alone, which most f-strings give; NULL for another format.
+static char* join_format(const char* format, va_list sizes, va_list texts) {
+    size_t size = 0;
+    for (const char* p = format; *p; p++, size++) {
+        if (*p != '%') continue;
+        if (*++p != 's') return NULL;
+        size += strlen(va_arg(sizes, const char*)) - 1;
+    }
+    char* made = malloc(size + 1);
+    if (!made) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate string");
+    char* to = made;
+    for (const char* p = format; *p; p++) {
+        if (*p != '%') {
+            *to++ = *p;
+            continue;
+        }
+        const char* text = va_arg(texts, const char*);
+        size_t n = strlen(text);
+        memcpy(to, text, n);
+        to += n;
+        p++;
+    }
+    *to = '\0';
+    return made;
+}
+
 char* multigen_sprintf_string(const char* format, ...) {
     if (!format) {
         return multigen_strdup("");
     }
 
     va_list args, args_copy;
+    va_start(args, format);
+    va_copy(args_copy, args);
+    char* joined = join_format(format, args, args_copy);
+    va_end(args);
+    va_end(args_copy);
+    if (joined) return joined;
     va_start(args, format);
 
     // Make a copy for the second pass

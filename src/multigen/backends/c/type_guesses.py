@@ -115,6 +115,8 @@ class Guesses:
                         self._known[id(child), arg.arg] = [arg.annotation]
                 if (rest := child.args.vararg) is not None and rest.annotation is not None:
                     self._known[id(child), rest.arg] = [parse(f"list[{ast.unparse(rest.annotation)}]")]
+                if (named := child.args.kwarg) is not None and named.annotation is not None:
+                    self._known[id(child), named.arg] = [parse(f"dict[str, {ast.unparse(named.annotation)}]")]
             elif isinstance(child, ast.Lambda):
                 inner = child
             elif isinstance(child, ast.AnnAssign):

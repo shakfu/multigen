@@ -219,10 +219,7 @@ class _Match(ast.NodeTransformer):
             return tests + [t for part in pattern.patterns for t in self._tests(part, value, captures)]
         if name not in self._classes:
             raise refusal(pattern, f"case {ast.unparse(pattern)} is only supported for the classes of the module")
-        if self._is_namedtuple(name):
-            tests = [_matches(value, name)]
-        else:
-            tests = [ast.Call(_load("isinstance"), [copy.deepcopy(value), _load(name)], [])]
+        tests = [ast.Call(_load("isinstance"), [copy.deepcopy(value), _load(name)], [])]
         fields = self._positional(name) if pattern.patterns else []
         if len(pattern.patterns) > len(fields):
             raise refusal(
@@ -235,9 +232,6 @@ class _Match(ast.NodeTransformer):
             tests += self._tests(part, ast.Attribute(copy.deepcopy(value), field, ast.Load()), captures)
         return tests
 
-    def _is_namedtuple(self, name: str) -> bool:
-        return any(ast.unparse(base).split(".")[-1] == "NamedTuple" for base in self._classes[name].bases)
-
     def _positional(self, name: str) -> list[str]:
         """Return the attributes that positional patterns read: `__match_args__`, or the fields in order."""
         node = self._classes[name]
@@ -246,7 +240,7 @@ class _Match(ast.NodeTransformer):
                 return [str(e.value) for e in getattr(stmt.value, "elts", []) if isinstance(e, ast.Constant)]
         inherited = [f for base in node.bases if (b := ast.unparse(base)) in self._classes for f in self._positional(b)]
         decorator = next((d for d in node.decorator_list if "dataclass" in ast.unparse(d)), None)
-        if decorator is None and not self._is_namedtuple(name):
+        if decorator is None:
             return inherited
         made: list[str] = []
         keyword_only = _has_option(decorator, "kw_only", True)

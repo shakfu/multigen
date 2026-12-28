@@ -142,17 +142,6 @@ static inline void* mgen_box_new(size_t size, void (*destroy)(void*)) {
     return (mgen_instance_t*)multigen_new_instance(sizeof(mgen_instance_t) + size, destroy) + 1;
 }
 
-/* As mgen_box_new, for a list: it reuses the memory of a dead one. */
-static inline void* mgen_list_new(void (*destroy)(void*)) {
-    mgen_instance_t* list = mgen_list_pool;
-    if (!list) return mgen_box_new(MGEN_LIST_SIZE - sizeof(mgen_instance_t), destroy);
-    mgen_list_pool = list->next;
-    memset(list, 0, MGEN_LIST_SIZE);
-    list->refs = 1;
-    list->destroy = destroy;
-    return list + 1;
-}
-
 static inline void* mgen_box_retain(const void* value) {
     if (value) ((mgen_instance_t*)value)[-1].refs++;
     return (void*)value;
@@ -189,18 +178,11 @@ static inline void* mgen_box_hold(const void* value) {
 
 /* Defines how a container type is made: empty, or from a value that the box takes over. */
 #define MGEN_BOX(T) \
-    static inline void T##_destroy(void* header) { T##_drop((T*)((mgen_instance_t*)header + 1)); } \
-    static inline T* T##_new(void) { return (T*)mgen_box_new(sizeof(T), T##_destroy); } \
-    MGEN_BOX_FROM(T)
-#define MGEN_LIST(T) \
-    _Static_assert(sizeof(T) + sizeof(mgen_instance_t) == MGEN_LIST_SIZE, "a list object has another size"); \
     static inline void T##_destroy(void* header) { \
         T##_drop((T*)((mgen_instance_t*)header + 1)); \
-        ((mgen_instance_t*)header)->destroy = NULL; /* mgen_instance_free keeps its memory for the next list. */ \
+        mgen_destroyed(header, sizeof(mgen_instance_t) + sizeof(T)); \
     } \
-    static inline T* T##_new(void) { return (T*)mgen_list_new(T##_destroy); } \
-    MGEN_BOX_FROM(T)
-#define MGEN_BOX_FROM(T) \
+    static inline T* T##_new(void) { return (T*)mgen_box_new(sizeof(T), T##_destroy); } \
     static inline T* T##_box(T value) { \
         T* box = T##_new(); \
         *box = value; \
@@ -266,7 +248,7 @@ static inline void mgen_check_set_size(ptrdiff_t now, ptrdiff_t before) {
 #define multigen_str_center(...) mgen_temp_str(multigen_str_center(__VA_ARGS__))
 #define multigen_str_char_at(...) mgen_temp_str(multigen_str_char_at(__VA_ARGS__))
 #define multigen_str_concat(...) mgen_temp_str(multigen_str_concat(__VA_ARGS__))
-#define multigen_str_index(...) mgen_temp_str(multigen_str_index(__VA_ARGS__))
+#define mgen_text_slice(...) mgen_temp_str(mgen_text_slice(__VA_ARGS__))
 #define multigen_str_ljust(...) mgen_temp_str(multigen_str_ljust(__VA_ARGS__))
 #define multigen_str_join(...) mgen_temp_str(multigen_str_join(__VA_ARGS__))
 #define multigen_str_lower(...) mgen_temp_str(multigen_str_lower(__VA_ARGS__))

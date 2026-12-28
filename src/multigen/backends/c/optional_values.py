@@ -47,6 +47,7 @@ from .tuple_values import (
     is_tuple_helper,
     listed,
     parts_of,
+    position,
     star_of,
 )
 
@@ -469,6 +470,10 @@ class OptionalValues:
     def is_tuple(self, c_type: str) -> bool:
         """Report whether a C type is a pointer to a tuple."""
         return c_type.endswith("*") and c_type[:-1] in self._tuples.elements
+
+    def is_row(self, c_type: str) -> bool:
+        """Report whether a C type is a pointer to a tuple, plain or named, whose elements are read by position."""
+        return self._converter.is_row(c_type)
 
     def fields(self, c_type: str) -> list[str]:
         """Return the C types of a tuple's elements."""
@@ -895,7 +900,8 @@ class OptionalValues:
             setattr(read, "known", True)  # noqa: B010
             return read
         if isinstance(expr, ast.Constant) or (
-            isinstance(expr, ast.Attribute) and (expr.attr == VALUE or expr.attr.startswith(FIELD))
+            isinstance(expr, ast.Attribute)
+            and (expr.attr == VALUE or expr.attr.startswith(FIELD) or hasattr(expr, "by_position"))
         ):
             return expr
         if isinstance(expr, ast.Tuple):
@@ -932,10 +938,10 @@ class OptionalValues:
         elif isinstance(expr, ast.IfExp):
             return self._conditional(expr, "")
         elif isinstance(expr, ast.Subscript):
-            if isinstance(expr.value, ast.Tuple) and (at := self._position(expr, len(expr.value.elts))) is not None:
+            if isinstance(expr.value, ast.Tuple) and (at := position(expr, len(expr.value.elts))) is not None:
                 return self.expression(expr.value.elts[at])
             new.value = self._checked(expr.value, "'NoneType' object is not subscriptable")
-            if self.is_tuple(held := self._type(new.value)):
+            if self.is_row(held := self._type(new.value)):
                 return self._item(new, held)
             self._before(new.value, [expr.slice], expr)
             if isinstance(expr.slice, ast.Slice):
@@ -1031,36 +1037,64 @@ class OptionalValues:
             held = ast.Tuple([named, held], ast.Load())
         return ast.Subscript(ast.Name(kind, ast.Load()), held, ast.Load())
 
-    @staticmethod
-    def _position(expr: ast.Subscript, size: int) -> int | None:
-        """Return the index a subscript of a tuple names, or None if it is not a constant in range."""
-        index, sign = expr.slice, 1
-        if isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub):
-            index, sign = index.operand, -1
-        if not isinstance(index, ast.Constant) or type(index.value) is not int:
-            return None
-        at = sign * index.value
-        return at % size if -size <= at < size else None
-
     def _item(self, expr: ast.Subscript, slot: str) -> ast.expr:
         """Return the read of one element of a tuple."""
-        at = self._position(expr, len(self.fields(slot)))
+        at = position(expr, len(self.fields(slot)))
         if at is None:
             raise UnsupportedFeatureError(f"{ast.unparse(expr)}: the index of a tuple must be a constant in range")
         return self._read_item(expr.value, at)
 
     def _read_item(self, value: ast.expr, at: int) -> ast.expr:
-        read = ast.copy_location(ast.Attribute(value, f"{FIELD}{at}", ast.Load()), value)
+        slot, name = self._type(value), f"{FIELD}{at}"
+        if slot and not self.is_tuple(slot):
+            name = list(self._converter.defined_structs[slot[:-1]]["attributes"])[at]
+        read = ast.copy_location(ast.Attribute(value, name, ast.Load()), value)
+        setattr(read, "by_position", True)  # noqa: B010
         if not getattr(value, "known", False):
             setattr(read, "failure", self._type_error("'NoneType' object is not subscriptable"))  # noqa: B010
         return read
+
+    def _as_row(self, expr: ast.Tuple, slot: str) -> ast.expr:
+        """Return a tuple display as the tuple it is compared with."""
+        return self.fit(expr, slot) if self.is_tuple(slot) else self._build(expr, slot)
+
+    def _by_name(self, call: ast.Call, method: ast.Attribute) -> ast.expr:
+        """Return what `p._replace(x=v)` or `p._asdict()` makes, written with p's fields."""
+        value = method.value
+        slot = self._type(value)
+        given = {k.arg: k.value for k in call.keywords}
+        fields = list(self._converter.defined_structs[slot[:-1]]["attributes"])
+        if call.args or None in given or (given and method.attr == "_asdict"):
+            raise UnsupportedFeatureError(f"{ast.unparse(call)}: write each field that changes as `name=value`")
+        if unknown := [name for name in given if name not in fields]:
+            raise UnsupportedFeatureError(f"{ast.unparse(call)}: '{slot[:-1]}' has no field '{unknown[0]}'")
+        effects = self._converter._has_effects
+        simple = isinstance(value, (ast.Name, ast.Attribute)) and not effects(value)
+        dropped = len(given) == len(fields) and (not simple or self._converter._may_be_none(value))
+        if dropped or any(map(effects, given.values())):
+            raise UnsupportedFeatureError(
+                f"{ast.unparse(call)}: bind the tuple, and values that have effects, to names"
+            )
+        first, again = value, value
+        if not simple:
+            name = self._temporary("row")
+            first, again = ast.NamedExpr(ast.Name(name, ast.Store()), value), ast.Name(name, ast.Load())
+        reads: dict[str, ast.expr] = {}
+        for field in fields:
+            reads[field] = given.get(field) or ast.Attribute(copy.deepcopy(first), field, ast.Load())
+            first = first if field in given else again
+        made: ast.expr = ast.Call(ast.Name(slot[:-1], ast.Load()), list(reads.values()), [])
+        if method.attr == "_asdict":
+            names = [ast.Constant(f.removeprefix("__mgen_kw_")) for f in fields]
+            made = ast.Dict(list(names), list(reads.values()))
+        return self.expression(ast.fix_missing_locations(ast.copy_location(made, call)))
 
     def _items(self, expr: ast.expr) -> ast.expr:
         """Return what a loop or reduction over a tuple or class instance runs over; any other value as it is."""
         if (source := self._converter._class_operators.items(expr)) is not None:
             return self._items(self.expression(source))
         slot = self._type(expr)
-        if not self.is_tuple(slot):
+        if not self.is_row(slot):
             return expr
         repeatable = isinstance(expr, (ast.Name, ast.Attribute)) and not self._converter._has_effects(expr)
         if len(set(self.fields(slot))) != 1 or not repeatable:
@@ -1162,7 +1196,7 @@ class OptionalValues:
         return self._type_error(f"unsupported operand type(s) for {symbol}: '{first}' and '{second}'", exact)
 
     def _binary(self, expr: ast.BinOp, suffix: str = "") -> ast.expr:
-        shown = (ast.Dict, ast.DictComp)
+        shown = ast.Dict
         if isinstance(expr.op, ast.BitOr) and isinstance(expr.left, shown) != isinstance(expr.right, shown):
             # A dict display takes its type from the other side.
             typed = expr.right if isinstance(expr.left, shown) else expr.left
@@ -1203,8 +1237,8 @@ class OptionalValues:
             return new
         # A tuple display takes its type from the other side.
         left = raw[0] if isinstance(raw[0], ast.Tuple) else self.expression(raw[0])
-        if isinstance(raw[1], ast.Tuple) and self.is_tuple(self._type(left)):
-            right = self.fit(raw[1], self._type(left))
+        if isinstance(raw[1], ast.Tuple) and self.is_row(self._type(left)):
+            right = self._as_row(raw[1], self._type(left))
         elif (
             isinstance(raw[1], (ast.List, ast.Set)) and isinstance(op, (ast.In, ast.NotIn)) and self._converter._valued
         ):
@@ -1222,7 +1256,7 @@ class OptionalValues:
         if isinstance(raw[0], ast.Tuple):
             wanted = self._type(right)
             wanted = self._key(wanted) if isinstance(op, (ast.In, ast.NotIn)) else wanted
-            left = self.fit(raw[0], wanted) if self.is_tuple(wanted) else self.expression(raw[0])
+            left = self._as_row(raw[0], wanted) if self.is_row(wanted) else self.expression(raw[0])
         if self._nests(slot := self._type(right)):
             slot = self._key(slot) if isinstance(op, (ast.In, ast.NotIn)) else slot
             left = self.fit(raw[0], slot) if self._takes_type(raw[0], slot) else left
@@ -1465,7 +1499,7 @@ class OptionalValues:
         source, *counts = call.args
         before, after = (c.value for c in counts if isinstance(c, ast.Constant) and isinstance(c.value, int))
         made: ast.expr
-        if self.is_tuple(slot := self._type(source)):
+        if self.is_row(slot := self._type(source)):
             taken = range(before, len(self.fields(slot)) - after)
             if len({self.fields(slot)[at] for at in taken}) != 1:
                 raise UnsupportedFeatureError(
@@ -1481,7 +1515,7 @@ class OptionalValues:
 
     def elements_of(self, expr: ast.expr) -> list[ast.expr] | None:
         """Return the reads of each element of a tuple, or None for another value."""
-        if not self.is_tuple(slot := self._type(expr)):
+        if not self.is_row(slot := self._type(expr)):
             return None
         again = ast.Name(expr.target.id, ast.Load()) if isinstance(expr, ast.NamedExpr) else expr
         whole = [expr] + [again] * (len(self.fields(slot)) - 1)
@@ -1496,7 +1530,7 @@ class OptionalValues:
             return call
         slot = self._type(value)
         plain = self._plain_type(slot)
-        items = self.is_tuple(plain)
+        items = self.is_row(plain)
         fits = {
             SEQUENCE: items or plain.startswith("vec_"),
             MAPPING: plain.startswith("map_"),
@@ -1536,7 +1570,7 @@ class OptionalValues:
         """Refuse to take a value apart into another number of names, for which Python raises ValueError."""
         if not isinstance(target, (ast.Tuple, ast.List)):
             return
-        size, star = len(self.fields(c_type)) if self.is_tuple(c_type) else -1, star_of(target)
+        size, star = len(self.fields(c_type)) if self.is_row(c_type) else -1, star_of(target)
         if size < len(target.elts) - 1 if star is not None else size != len(target.elts):
             least = f"at least {len(target.elts) - 1}" if star is not None else str(len(target.elts))
             raise UnsupportedFeatureError(f"{ast.unparse(target)} needs tuples of {least} elements to take apart")
@@ -1575,6 +1609,8 @@ class OptionalValues:
     def _call(self, expr: ast.Call) -> ast.expr:
         converter = self._converter
         method = expr.func if isinstance(expr.func, ast.Attribute) else None
+        if method is not None and method.attr in ("_replace", "_asdict") and self.is_row(self._type(method.value)):
+            return self._by_name(expr, method)
         new = copy.copy(expr)
         if method is not None and not converter._names_library(method):
             func = copy.copy(method)
@@ -1612,7 +1648,7 @@ class OptionalValues:
                 return new
         if name == "len" and not own and len(new.args) == 1:
             new.args = [self._checked(new.args[0], "object of type 'NoneType' has no len()")]
-            if self.is_tuple(slot := self._type(new.args[0])) and isinstance(new.args[0], (ast.Name, ast.Attribute)):
+            if self.is_row(slot := self._type(new.args[0])) and isinstance(new.args[0], (ast.Name, ast.Attribute)):
                 return ast.copy_location(ast.Constant(len(self.fields(slot))), expr)
             return new
         if name == ITEM:
@@ -1632,7 +1668,7 @@ class OptionalValues:
                 new.args = [self._checked(new.args[0], "cannot unpack non-iterable NoneType object"), *new.args[1:]]
             slot, count = self._type(new.args[0]), new.args[1]
             assert isinstance(count, ast.Constant) and isinstance(count.value, int)
-            size = len(self.fields(slot)) if self.is_tuple(slot) else count.value
+            size = len(self.fields(slot)) if self.is_row(slot) else count.value
             least = "at least " if len(new.args) > 2 else ""
             if size < count.value or (size > count.value and not least):
                 raise UnsupportedFeatureError(
@@ -1687,14 +1723,15 @@ class OptionalValues:
                     last = 1
                 slots = [""] * (last or 0) + [element] if last is not None else []
                 literal = (ast.List, ast.ListComp) if method.attr == "extend" else (ast.Dict, ast.DictComp)
-                if method.attr in ("extend", "update") and converter._hierarchy.related(element[:-1]):
+                fits = converter._hierarchy.related(element[:-1]) or hasattr(expr, "splice")
+                if method.attr in ("extend", "update") and fits:
                     slots = [held if isinstance(arg, literal) else "" for arg in new.args]
                 key = self._key(held)
                 stores = method.attr in ("add", "setdefault") and self.is_member(self._type(new.args[0]))
                 if stores or (self.is_member(key) and held.startswith(("map_", "set_"))):
                     if method.attr in ("get", "setdefault", "pop", "add", "remove", "discard"):
                         slots = [key, *slots[1:]]
-                if method.attr in ("update", "extend") and len(new.args) == 1 and self._takes_type(new.args[0], held):
+                if method.attr in ("update", "extend") and new.args and self._takes_type(new.args[0], held):
                     slots = [held]
                 if self._converter._is_instance(key := self._key(held)) and held.startswith(("map_", "set_")):
                     if method.attr in ("get", "setdefault", "pop", "add", "remove", "discard"):
@@ -1707,7 +1744,7 @@ class OptionalValues:
             struct_info = converter.defined_structs.get(name)
             if struct_info is None:
                 slots = converter._param_types.get(name, [])
-            elif struct_info.get("is_dataclass") or struct_info.get("is_namedtuple"):
+            elif struct_info.get("is_dataclass"):
                 slots = list(struct_info["given"].values())
             else:
                 callee = f"{name}_new"

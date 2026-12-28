@@ -39,7 +39,12 @@ Every strategy must keep these:
 | `str` local or field | On rebinding, and with its scope or instance; it copies or takes over its text |
 | Class instance, list, dict or set | When its count reaches 0 (rule C) |
 | Instances in a cycle | When the collector runs (stage 4) |
-| Containers and instances in a NamedTuple | At exit |
+
+A `str` variable or field that the program indexes, measures or grows has an `mgen_text_t` beside it: length, last
+position read, and capacity. Two rules keep it correct:
+
+- Only a store to that variable or field changes its text, and each store clears the record (`_forget_text`).
+- `s += x` grows the text in place. No other name can see this, because each owner has its own copy.
 
 ## Rule S: stack allocation
 
@@ -49,7 +54,7 @@ An instance may be a C local when:
 - **S2.** It is never returned.
 - **S3.** The name is bound once.
 
-This needs a `P_init(P*)` beside `P_new`. It saves one `calloc` and `free` per instance and bounds no memory, so
+This needs a `P_init(P*)` beside `P_new`. It saves about 4 ns per instance and bounds no memory, so
 measure a real program first.
 
 ## Rule C: reference counting
@@ -70,14 +75,15 @@ Each instance starts with a header (`mgen_instance_t`): its count, and the funct
 - **C6.** `MGEN_OWN` releases locals at scope exit, so a throw does too.
 - **C7.** At 0, the instance joins a list that one loop frees. Recursion would overflow the C stack on a long chain.
 - **C8.** A container of instances or lists releases its elements when it is freed.
+- **C8a.** The memory of a dead object goes to the next object of the same size (`mgen_pools`), whatever its class. It is
+  not returned to the system, so a program keeps the peak of each size. Objects over 256 bytes, and the elements of a
+  list, dict or set, go to `free`. With AddressSanitizer all of them do: reuse would hide a read of a dead object.
 
 ### Stage 2: lists (built)
 
 C1-C7 hold for lists as well. A list variable, field or element is a pointer to the STC value, which follows an
 `mgen_instance_t` header. Every holder sees each change, so changing a list through a second name is no longer refused.
 
-- **C9.** Every list object has one size (`MGEN_LIST_SIZE`). A dead list's memory goes to the next list, not to `free`. It
-  is not returned to the system: a program keeps 40 bytes for each list alive at its peak. Elements are freed.
 - **C10.** A local bound once is registered with `MGEN_KEEP`, which counts a copy of the pointer. The address of the
   local itself is not taken, so C can keep it in a register.
 - **C11.** A loop holds its list if the body rebinds a name the list was read through, or may drop a reference.
@@ -90,7 +96,6 @@ C1-C8, C10 and C11 hold for dicts and sets. They have the form of a list: a poin
 `mgen_instance_t` header. `dict[str, V]` now has the interface of the other dicts, so the converter has one path for all
 containers. `aliasing.py` and `ownership.py` are deleted.
 
-- **C13.** A dead dict or set goes back to `free`. C9 covers only lists, which programs make most often.
 - **C14.** A loop over a set checks the set's size at each step. A change stops the program, as in CPython.
 - **C15.** `x.f += g()` binds `x` and the old `x.f` before it calls `g`, if `g` may change them.
 
@@ -112,8 +117,7 @@ new instances, and suspects among the old ones.
   checked exactly, in one step, before it is freed.
 - **C18.** Locals and temporaries are not listed anywhere. Each holds a count, so it shows as a reference from outside.
   A parameter borrows from a caller that holds one.
-- **C19.** A reference the traversal misses, such as one in a NamedTuple, keeps an object alive. An omission leaks; it
-  cannot free early.
+- **C19.** A reference the traversal misses keeps an object alive. An omission leaks; it cannot free early.
 - **C20.** A check keeps 48 bytes for each object of the largest set so far.
 - **C21.** The program stops for each slice, 0.01 to 0.1 ms. Two cases take longer: a list or dict in a field is read in one
   step, and a dead structure whose objects all lead to each other is checked and freed in one step.
@@ -196,6 +200,24 @@ Dicts and sets as counted pointers, against stage 2:
 | `dict[str, int]` counting | 1.00x |
 | `split()` | 0.82x |
 | Many small dicts and sets made and dropped | 1.25x |
+
+Reuse of dead objects (C8a), measured 2026-12-28 against `calloc` and `free` for all but lists:
+
+| Program | Before | Now |
+|-|-|-|
+| 20,000,000 `NamedTuple` values made and dropped | 369 ms | 101 ms |
+| The same with a class that has two floats | 359 ms | 92 ms |
+| The same with a returned `tuple[int, int]` | 370 ms | 100 ms |
+| 20,000,000 calls that return `int \| None` | 283 ms | 74 ms |
+| 400,000 trees of 15 nodes | 166 ms | 91 ms |
+| 12 trees of 524,287 nodes | 246 ms | 140 ms |
+| 2,000,000 pairs that hold each other | 123 ms | 67 ms |
+| 2,000,000 small dicts and sets | 281 ms | 227 ms |
+| Small lists | 240 ms | 241 ms |
+| 1,000,000 objects of each of three sizes in turn, then strings: peak | 216 MB | 243 MB |
+
+The last row is the cost. A limit of 1,024 dead objects for each size avoids it, but making 300,000 rows of a
+`list[list[int]]` ten times then takes 131 ms, not 75 ms.
 
 ## Order of work
 

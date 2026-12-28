@@ -2,8 +2,7 @@
 
 A tuple is held as an instance of a small generated class with one field per element, such as
 `mgen_tup_int_str`. Lists, dicts, fields and the cycle collector then treat it as any other instance,
-and it is freed when its last reference goes. A NamedTuple is a C struct held by value, which a
-container cannot own.
+and it is freed when its last reference goes. `named_tuples` does the same for a NamedTuple.
 
 - `Unpacking` rewrites statements that only take tuples apart: `a, b = b, a`, `for i, x in enumerate(xs)`
   and `for x, y in zip(xs, ys)` build no tuple.
@@ -94,6 +93,17 @@ class TupleTypes:
 
 def _call(name: str, *args: ast.expr) -> ast.Call:
     return ast.Call(ast.Name(name, ast.Load()), list(args), [])
+
+
+def position(expr: ast.Subscript, size: int) -> int | None:
+    """Return the index a subscript of a tuple names, or None if it is not a constant in range."""
+    index, sign = expr.slice, 1
+    if isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub):
+        index, sign = index.operand, -1
+    if not isinstance(index, ast.Constant) or type(index.value) is not int:
+        return None
+    at = sign * index.value
+    return at % size if -size <= at < size else None
 
 
 def _load(name: str) -> ast.Name:

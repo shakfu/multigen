@@ -165,4 +165,4 @@ forms unsupported everywhere for now.
 
 1. Option B over A: accept the converter-wide change to struct handling?
 2. Never free instances for now, with leaks tracked under criterion 6?
-3. NamedTuples stay by value: agreed?
+3. NamedTuples stay by value: agreed? Reversed on 2026-12-28: nothing could free what their fields hold.

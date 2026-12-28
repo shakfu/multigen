@@ -59,8 +59,8 @@ These decisions apply to every backend. Settle them before C work fixes their be
    iteration is freed in it, so peak memory does not grow with the iteration count. Done (2026-12-25) for
    strings, and for class instances, lists, dicts and sets, which count their references (`c198`, `c201`-`c204`,
    `c226`-`c232`, `c240`-`c242`, `c247`-`c250`, `tests/test_c_memory.py`). Done (2026-12-26) for instances in a cycle
-   (`c274`). A container or instance in a NamedTuple field still lives until exit, so a loop that creates such objects
-   grows. `c-allocation.md` has the rules.
+   (`c274`) and for what the fields of a NamedTuple hold (`c681`).
+   `c-allocation.md` has the rules.
 
 ## Evidence (2026-12-18)
 
@@ -182,7 +182,8 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | ~~Final~~ Fixed | `c109`, `c112`, `c113` a change through one of two names for an instance | Instances are shared by pointer (`c167`) |
 | ~~Gap~~ Fixed | `c114` list or dict of class instances | `c189`, `c190` |
 | ~~Final~~ Fixed | `c191`-`c193` a list field resized through another name for its instance | As `c107`-`c111` |
-| Gap | `c194` container of NamedTuples, `c196` set of instances | `TODO.md` |
+| ~~Gap~~ Fixed | `c194` container of NamedTuples | A NamedTuple is an instance, as a tuple is |
+| Gap | `c196` set of instances | `TODO.md` |
 | Final | `c195` print() of a list of instances | Python prints addresses |
 | ~~Final~~ Fixed | `c172`, `c176` a list field changed through one of two names | As `c107`-`c111` |
 | ~~Final~~ Fixed | `c173` container field of a NamedTuple | The copies point to one container |

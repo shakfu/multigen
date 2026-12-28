@@ -25,11 +25,6 @@ def convert(code: str) -> str:
             "class A:\n    def __init__(self) -> None:\n        self.n = 1\n\nclass M:\n    pass\n\nclass B(A, M):\n    pass\n",
             "'B' has the bases A, M; only one base class is supported",
         ),
-        (
-            "from typing import NamedTuple\n\nclass A(NamedTuple):\n    n: int\n\n"
-            "def f() -> bool:\n    return A(1) is A(1)\n",
-            "compares 'A' values by identity",
-        ),
         ("import os\ndef f() -> int:\n    return os.getpid()\n", r"os.getpid\(\) is not supported"),
         ("import sys\ndef f() -> int:\n    return len(sys.path)\n", "sys.path is not supported"),
         ("from os.path import exists\n", "from os.path import exists is not supported"),

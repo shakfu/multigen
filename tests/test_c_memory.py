@@ -801,6 +801,15 @@ class Item:
         self.text = "item number " + str(n)
 
 
+def words_of(n: int) -> dict[str, str]:
+    return {"first": "a word that needs the heap " + str(n)}
+
+
+def labels(name: str, **words: str) -> dict[str, str]:
+    words["size"] = name + str(len(words))
+    return words
+
+
 def step(n: int) -> int:
     table: dict[str, Item] = {"a": Item(n), "b": Item(n + 1)}
     table |= {"b": Item(n), "c": Item(n)}
@@ -818,7 +827,9 @@ def step(n: int) -> int:
     rows *= 2
     del rows[1:]
     best = max([w + "!" for w in words], key=len, default="none")
-    return len(items) + len(best) + len(rows)
+    made = labels("item", **words_of(n), last="z" + str(n))
+    again = labels(**{**made, "name": key}, z="")
+    return len(items) + len(best) + len(rows) + len({**made, "k": key}) + len(again)
 
 
 def run(n: int) -> int:
@@ -1056,6 +1067,104 @@ if __name__ == "__main__":
     main()
 """
 
+# Containers, str and instances in NamedTuples, which are replaced, stored in containers, and part of a cycle.
+SLICES = """
+def main() -> None:
+    t: int = 0
+    xs: list[int] = [1, 2, 3, 4]
+    ss: list[str] = ["a", "b"]
+    rows: list[list[int]] = [[1], [2]]
+    for i in range(ITERATIONS):
+        xs[1:3] = [i, i + 1]
+        ss[:1] = ["some text that is on the heap " + str(i)]
+        rows[-1:] = [[i, i]]
+        try:
+            xs[::2] = [i]
+        except ValueError:
+            t += 1
+        t += max(*xs)
+    print(t > 0, len(xs), len(ss), len(rows))
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+NAMED_TUPLES = """
+from typing import NamedTuple
+
+
+class Node:
+    def __init__(self, v: int) -> None:
+        self.v: int = v
+        self.row: Row | None = None
+
+
+class Row(NamedTuple):
+    name: str
+    items: list[int]
+    node: Node
+    size: int = 1
+
+
+def make(i: int) -> Row:
+    return Row(f"row {i}", [i, i + 1], Node(i))
+
+
+def main() -> None:
+    total: int = 0
+    rows: list[Row] = []
+    by_name: dict[str, Row] = {}
+    for i in range(1, ITERATIONS):
+        row = make(i)
+        row.node.row = row
+        row = row._replace(size=i)
+        name, items, node, _ = row
+        rows.append(row)
+        by_name[name[:5]] = row
+        if len(rows) > 10:
+            total += rows.pop().items[0] + len(rows.pop(0).name)
+        total += len(items) + node.v % 7 + make(i)._replace(name="b" + name).size + (row == rows[-1])
+    print(total, len(by_name))
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+TEXTS = """
+class Held:
+    def __init__(self) -> None:
+        self.text: str = ""
+
+    def add(self, s: str) -> None:
+        self.text += s
+
+
+def main() -> None:
+    t: int = 0
+    s: str = "start"
+    held: Held = Held()
+    for i in range(ITERATIONS):
+        s += "a text of some length "
+        s += s[-3:]
+        held.add(s[1])
+        t += len(s) + len(held.text)
+        if len(s) > 200:
+            s = s[:5]
+            held.text = "\u00e9" + s
+        try:
+            t += len(s[i % 300])
+        except IndexError:
+            t += 1
+    print(t > 0, len(s) < 300)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
 PEAK = (
     "import resource, subprocess, sys; "
     "subprocess.run([sys.argv[1]], stdout=subprocess.DEVNULL, check=True); "
@@ -1104,8 +1213,11 @@ def _peak(source: str, iterations: int, tmp_path: Path) -> int:
         MODULE,
         CLOSURES,
         CHANGES,
+        NAMED_TUPLES,
+        SLICES,
+        TEXTS,
     ],
-    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles linked optional tuples unnamed combined hierarchy members cleanup module closures changes".split(),
+    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles linked optional tuples unnamed combined hierarchy members cleanup module closures changes named_tuples slices texts".split(),
 )
 def test_memory_does_not_grow(source: str, tmp_path: Path) -> None:
     """Twenty times the iterations keeps the peak within 1.5 times; leaking 16 bytes each would not."""

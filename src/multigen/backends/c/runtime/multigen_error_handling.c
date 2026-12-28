@@ -163,12 +163,13 @@ void mgen_release_temp(void* object) {
     mgen_release(object);
 }
 
-mgen_instance_t* mgen_list_pool = NULL;
+mgen_instance_t* mgen_pools[MGEN_POOLED_SIZE / 8 + 1];
 
 void mgen_instance_reclaim(mgen_instance_t* instance) {
-    if (MGEN_POOL_LISTS && !instance->destroy) {  // A list: see MGEN_LIST.
-        instance->next = mgen_list_pool;
-        mgen_list_pool = instance;
+    mgen_instance_t** pool = instance->pool;
+    if (pool) {
+        instance->next = *pool;
+        *pool = instance;
     } else {
         free(instance);
     }
@@ -287,7 +288,7 @@ static void throw_object(multigen_error_t type, const char* message, int exact, 
     }
     mgen_temps_release(mgen_exception_stack[frame].temps);
     mgen_try_pop();
-    longjmp(mgen_exception_stack[frame].env, 1);
+    MGEN_LONGJMP(mgen_exception_stack[frame].env);
 }
 
 static void throw_message(multigen_error_t type, const char* message, int exact) {

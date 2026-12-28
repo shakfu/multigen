@@ -1,4 +1,4 @@
-"""C450: refused: `**` in a call."""
+"""C450: `**` in a call."""
 
 
 def f(a: int) -> None:

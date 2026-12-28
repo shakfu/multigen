@@ -516,6 +516,10 @@ class ClassOperators:
             )
         if isinstance(func, ast.Attribute):
             holder = self._class(func.value)
+            if holder and (store := getattr(expr, "splice", None)):
+                raise UnsupportedFeatureError(
+                    f"{ast.unparse(store)}: assigning to a slice of '{holder}' is not supported"
+                )
             if getattr(expr, "is_delete", False) and holder:
                 if not self._has(holder, "__delitem__"):
                     raise UnsupportedFeatureError(
@@ -544,7 +548,7 @@ class ClassOperators:
         """Return what a loop over a class instance runs over, or None for another value."""
         converter = self._converter
         held = converter._known_type(expr) or ""
-        if not (name := self._class(expr)) or converter._is_generated_class(held):
+        if not (name := self._class(expr)) or converter._is_generated_class(held) or converter.is_row(held):
             return None
         family = [c for c in self._hierarchy.line(name) if c in self._iterated]
         if any(c in self._iterated for c in self._hierarchy.subclasses(name)):
@@ -585,9 +589,10 @@ class ClassOperators:
             if isinstance(target, ast.Attribute) and not getattr(target, "thaws", False):
                 name = self._class(target.value)
                 if name and self._frozen & set(self._hierarchy.line(name)):
-                    raise UnsupportedFeatureError(
-                        f"{ast.unparse(stmt)}: '{name}' is frozen, so Python raises FrozenInstanceError"
-                    )
+                    named = name in self._converter.named_tuples
+                    why = "a NamedTuple" if named else "frozen"
+                    error = "AttributeError" if named else "FrozenInstanceError"
+                    raise UnsupportedFeatureError(f"{ast.unparse(stmt)}: '{name}' is {why}, so Python raises {error}")
                 if name and not (building and ast.unparse(target.value) == "self"):
                     self.stores.append((name, target.attr, stmt))
 

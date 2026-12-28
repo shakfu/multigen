@@ -1,4 +1,4 @@
-"""C194: a list of NamedTuples; C copies NamedTuples, so containers of them are refused."""
+"""C194: a list of NamedTuples."""
 
 from typing import NamedTuple
 

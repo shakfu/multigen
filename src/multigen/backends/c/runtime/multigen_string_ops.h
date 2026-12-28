@@ -93,6 +93,55 @@ long long multigen_str_find(const char* str, const char* substring);
  * find_range takes Python's start/end (negative counts from the end); replace_count takes count < 0 for all.
  */
 long long multigen_str_len(const char* s);
+
+/**
+ * What is known of the text a name or field holds, so that reading it by position does not start over each time.
+ * The converter clears `text` at each store to the name or field. Nothing else changes its text.
+ */
+typedef struct {
+    const char* text;  // The text the rest describes, or NULL.
+    size_t bytes, capacity;
+    long long length;        // In code points; -1 if not counted yet.
+    long long at;            // A position read before, and its offset in bytes.
+    size_t offset;
+} mgen_text_t;
+
+void mgen_text_measure(mgen_text_t* known, const char* s);
+const char* mgen_text_seek(mgen_text_t* known, long long index);
+
+static inline long long mgen_text_len(mgen_text_t* known, const char* s) {
+    if (known->text != s || known->length < 0) mgen_text_measure(known, s);
+    return known->length;
+}
+
+extern char mgen_ascii_chars[256];
+/* A one-character string that is never freed. */
+static inline const char* mgen_ascii_char(char c) {
+    char* made = &mgen_ascii_chars[2 * (unsigned char)c];
+    *made = c;
+    return made;
+}
+
+/* multigen_str_index and multigen_str_slice of such a text. */
+const char* mgen_text_index_wide(mgen_text_t* known, long long index);
+static inline const char* mgen_text_index(mgen_text_t* known, const char* s, long long index) {
+    long long size = mgen_text_len(known, s);
+    if (index < 0) index += size;
+    if (index < 0 || index >= size) mgen_raise(MGEN_ERROR_INDEX, "string index out of range");
+    return (size_t)size == known->bytes ? mgen_ascii_char(s[index]) : mgen_text_index_wide(known, index);
+}
+char* mgen_text_slice(mgen_text_t* known, const char* s, long long start, long long stop);
+
+/* `slot += more`. The text grows in place, with room to spare. */
+void mgen_text_append(char* volatile* slot, mgen_text_t* known, const char* more);
+
+/* s == literal, whose length the compiler knows. */
+static inline bool mgen_str_is(const char* s, const char* literal, size_t length) {
+    for (size_t i = 0; i <= length; i++) {
+        if (s[i] != literal[i]) return false;
+    }
+    return true;
+}
 long long multigen_str_find_range(const char* s, const char* sub, long long start, long long end);
 char* multigen_str_replace_count(const char* s, const char* old_str, const char* new_str, long long count);
 char* multigen_str_lstrip(const char* s);
@@ -139,7 +188,7 @@ long long multigen_str_count(const char* s, const char* sub);
 /** sep.join(items): a new string. */
 char* multigen_str_join(const char* sep, const char* const* items, size_t n);
 
-char* multigen_str_index(const char* s, long long index);
+const char* multigen_str_index(const char* s, long long index);
 
 /**
  * Python str slicing s[start:stop]: a new string. Negative bounds count from

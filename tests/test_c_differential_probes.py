@@ -79,7 +79,9 @@ REFUSED: dict[str, str] = {
     "c295_optional_identity": "compares values by identity",
     "c296_union": "does not support union types",
     "c272_sort_key_changes_list": "so it cannot be a sort key",
-    "c194_list_of_namedtuples": "containers of NamedTuples are not supported",
+    "c688_named_tuple_list_default": "would share the one default object",
+    "c689_named_tuple_own_len": "defines __len__(), which is not supported in a NamedTuple",
+    "c690_named_tuple_subclass": "'B' inherits from the NamedTuple 'A'",
     "c195_print_list_of_instances": "which Python prints by address",
     "c208_delete_name": "del takes a list or dict element",
     "c209_exception_object": "a caught exception can only be read as text",
@@ -103,10 +105,16 @@ REFUSED: dict[str, str] = {
     "c643_unknown_decorator": "@functools.lru_cache(maxsize=None) on 'fib' is not supported",
     "c647_hidden_by_comprehension": "which a comprehension around the call hides",
     "c648_named_before_nested_call": "the function reads a name that `:=` binds here",
+    "c677_unpacked_value_of_another_type": "{k: 1 for k in ['a']}['a'] is an int where a str is declared",
+    "c678_two_unpacked_dicts": "merge the dicts first",
+    "c679_keyword_to_named_function_value": "a call of a function value takes plain arguments",
     "c667_merge_dicts_of_two_types": "`|` takes dicts of one type",
     "c668_default_in_lambda": "bind the values to variables first",
     "c669_popitem_of_result": "bind g() to a variable first",
-    "c670_store_to_slice": "Assigning to the slice xs[1:3] is not supported",
+    "c703_slice_from_dict": "Assigning d to a slice is not supported: use list(d)",
+    "c704_augmented_slice": "Assigning to the slice xs[1:3] is not supported",
+    "c705_slice_of_deque": "assigning to a slice of 'deque[int]' is not supported",
+    "c706_default_after_star": "Python takes default= only with one iterable, without `*`",
     "c671_default_of_another_type": "max(xs, default=0) may yield double or int",
     "c658_missing_global": "declare `global count`",
     "c659_never_bound": "'total' has no value here",
@@ -144,7 +152,6 @@ REFUSED: dict[str, str] = {
     "c443_match_mapping_rest": "`**rest` is not supported",
     "c448_star_parameter_printed": "use list(xs)",
     "c449_star_over_defaults": "none of them may have a default",
-    "c450_double_star": "`**` in a call is not supported",
     "c463_lines_left_unread": "use sys.stdin.readlines()",
     "c464_file_as_value": "the file 'f' is only supported in a loop",
     "c465_loop_over_written_file": "'f' is opened for writing, so it cannot be read",
@@ -194,6 +201,8 @@ REFUSED: dict[str, str] = {
 # number, or a text that varies between CPython versions. Keyed by fixture stem; the value is a substring of the stderr message.
 # C must print every earlier line, then stop with exit status 1.
 STOPS: dict[str, str] = {
+    "c680_unpacked_into_another_type_stop": "multigen: the dict after `**` gives 'name' of f() a value of another type",
+    "c702_star_of_one_str_stop": "min(*xs) or max(*xs) of one value, which Python reads as an iterable",
     "c29_overflow_uncatchable": "int result of * needs more than 64 bits",
     "c30_overflow_augmented": "int result of + needs more than 64 bits",
     "c31_overflow_shift": "int result of << needs more than 64 bits",
@@ -387,7 +396,7 @@ SMALL_SLICES = ["-DMGEN_CYCLE_LIMIT=3", "-DMGEN_CYCLE_TICK=1", "-DMGEN_CYCLE_WOR
 @pytest.mark.parametrize("program", _params())
 def test_c_probe_is_sanitizer_clean(program: Path, tmp_path: Path) -> None:
     """Built with ASan and UBSan, a probe still matches CPython and reports nothing."""
-    # A cycle, or a container in a NamedTuple, may still exist at exit, so leak detection stays off.
+    # A cycle may still exist at exit, so leak detection stays off.
     env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1"}
     proc = _check_probe(program, tmp_path, SANITIZE_FLAGS, env)
     assert "runtime error:" not in proc.stderr, proc.stderr

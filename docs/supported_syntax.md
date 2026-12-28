@@ -29,7 +29,7 @@ translates it (`permitted_forms`). The `c` profile accepts `try`/`else`,
 `except (A, B)`, a `for` loop over a function call, a literal negative index, and
 lambdas and nested functions, and
 `Optional[T]` or `T | None` where `T` is `int`, `float`, `bool`, `str`, a list, dict or
-set, or a class of the module, not a NamedTuple.
+set, or a class of the module.
 A lambda that is a `key=` may return a tuple. A dataclass field may hold an instance.
 
 The `c` profile also accepts tuples:
@@ -75,6 +75,19 @@ These are refused:
 - `==` of a dataclass that has subclasses.
 
 A method that no subclass overrides is called directly. An overridden one costs a comparison per class.
+
+### NamedTuples in C
+
+A `NamedTuple` class may have defaults, methods, properties and fields of any type C holds. Its values may be stored in
+lists, dicts, sets, fields and `T | None`. They work as tuples do: `p[0]`, `x, y = p`, `for x, y in points`, `len(p)`,
+`==` and `<`, also with a tuple such as `(1, 2)`, `f(*p)`, sorting and `match`. `_replace`, `_asdict` and `_fields` work
+too. These are refused:
+
+- A default that is a list, dict, set or call: Python shares one object among all instances.
+- `__len__`, `__iter__`, `__getitem__`, `__contains__`, `__bool__`, `__hash__` and comparisons that the class defines.
+- A subclass of a `NamedTuple` class, `_make`, slices, `p + q` without `__add__`, and `isinstance(p, tuple)`.
+- `_replace` with values that have effects, or of every field of a tuple that a call returns. Bind them to names first.
+- Passing a `NamedTuple` where a plain tuple is declared.
 
 ### Special methods in C
 
@@ -157,12 +170,16 @@ These are refused:
 ### Changing lists and dicts in C
 
 - `del xs[i:j]` and `del xs[i:j:k]`, `xs *= n`, `a | b` and `a |= b` for dicts of one type, and `d.popitem()`.
+- `xs[i:j] = ys` and `xs[i:j:k] = ys`, for a list, tuple display, comprehension, generator expression or `range()`. For a
+  dict, set, str or tuple variable, write `list(ys)`.
+- `max(*xs)`, `min(*xs, 0)` and `max(*xs, key=f)`. As in Python, fewer than two values raise `TypeError`. One value that is a
+  str, list or instance stops the program: Python would read it as the iterable.
 - `min` and `max` with `default=`, also with `key=`. The default has the type of the elements: `default=0.0` for floats.
   Assign the result of `default=None` to a variable annotated `T | None`.
 
 These are refused:
 
-- Assigning to a slice, as in `xs[1:3] = ys`.
+- `xs[1:3] += ys`, and a slice as one of several targets, as in `a = xs[1:3] = ys`.
 - `f().popitem()`: bind the dict to a variable first.
 - `default=` in a lambda or in the iterable of a comprehension, unless its values are plain names or constants.
 
@@ -252,10 +269,21 @@ Functions, methods and constructors take keyword-only parameters, positional-onl
 `print(*xs, sep=", ")`, `[*xs, 1]` and `{*xs, 1}` work. A list after `*` in a call may fill `*args`, or all the parameters
 that are left if none has a default; a wrong length raises `TypeError`. A tuple may stand anywhere. These are refused:
 
-- `**kwargs` and `f(**d)`.
 - A use of `args` that shows it is a tuple, such as `print(args)` or `return args`. Use `list(args)`.
-- `*` in a tuple, and in calls of builtins other than `print`, such as `max(*xs)`.
+- `*` in a tuple, and in calls of builtins other than `print`, `min` and `max`, such as `zip(*rows)`.
 - A tuple in `print(*t)` or `[*t]`, unless it is a variable whose elements have one type.
+
+### `**` in C
+
+`def f(a: int, **kw: str)` makes `kw` a `dict[str, str]`. `f(**d)` fills the parameters that are left from `d`, and `**kw`
+takes the rest. A missing, unexpected or repeated name raises `TypeError` at run time. Reading its text stops the
+program, because CPython versions differ. `{**a, "k": v}` and `dict(a, k=v)` build a new dict. These are refused:
+
+- Values of several types: `**kw` needs one annotated type, and `Any` is refused.
+- `f(**d)` where a required parameter has another type than the values of `d`. If a parameter with a default has another
+  type, the program stops when `d` holds its name.
+- `f(**a, **b)`: write `f(**(a | b))`.
+- `**d` in a call of a builtin or of a function value.
 
 ### `match` in C
 
@@ -395,7 +423,7 @@ reported but not fatal, and **rejected** when it fails validation.
 | Generator Expressions | 2 - structured | FULLY_SUPPORTED | accepted | accepted | Generator expressions normalized to list comprehensions (eager collection) |
 | Generator Functions | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | Generator functions with yield/yield from (eager collection to list). No .send() or .throw() |
 | Lists | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | Lists as arrays with size tracking. The `c` profile also accepts `del xs[i]`, `del xs[i:j]` and `del d[k]`. Fixed size or bounded growth; Homogeneous element types |
-| Named Tuples | 2 - structured | FULLY_SUPPORTED | accepted | accepted | NamedTuple classes mapped to C structs |
+| Named Tuples | 2 - structured | FULLY_SUPPORTED | accepted | accepted | NamedTuple classes with typed fields; C also takes defaults, methods and containers |
 | Tuples | 2 - structured | NOT_SUPPORTED | rejected | rejected | Tuple values are not translatable; tuples in type annotations are |
 | Union Types | 2 - structured | EXPERIMENTAL | warned | rejected | Union types as tagged unions |
 | Yield From | 2 - structured | PARTIALLY_SUPPORTED | accepted | accepted | yield from for extending accumulator with iterable (eager collection). Function calls, range(), and variables only; No .send() or .throw() |

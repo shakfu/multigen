@@ -191,12 +191,14 @@ def containers() -> None:
     print(queue, sorted(queue), squares.count(9))
     queue.sort(key=lambda w: w[-1])
     print(queue, sorted(queue, key=len), sorted(set("queue")), list(range(4)), "ship" in {"ship", "boat"})
-    print(max(queue, key=len), min(queue, key=lambda w: w[1]), max(counts, key=counts.get))
+    print(max(queue, key=len), min(queue, key=lambda w: w[1]), max(counts, key=counts.get), max(*squares, 20))
     print("by count, then name:", sorted(counts, key=lambda w: (-counts[w], w)))
     del counts["and"]
     print(counts | {"dog": 1}, counts.popitem(), max([n for n in squares if n > 99], default=-1))
     squares *= 2
     del squares[2:-2]
+    squares[1:1] = [7, 8]
+    squares[::2] = [0] * len(squares[::2])
     print(squares)
     print(counts.pop("the"), counts.pop("dog", 0), counts.setdefault("cow", 1), counts)
     prime: list[bool] = [n > 1 for n in range(12)]
@@ -253,7 +255,10 @@ class Shape:
 
 class Size(NamedTuple):
     width: int
-    height: int
+    height: int = 480
+
+    def area(self) -> int:
+        return self.width * self.height
 
 
 class Node:
@@ -289,8 +294,10 @@ def classes() -> None:
     dot: Shape = Shape("dot", Point(0, 0), inside=box)
     dot.tags.append("small")
     print(describe(box), describe(dot, loud=True, prefix="> "), dot.inside is box, box.inside is None)
-    size: Size = Size(640, 480)
-    print("named tuple:", size.width * size.height)
+    sizes = [Size(640), Size(320, 200)]
+    sizes.append(sizes[0]._replace(width=100))
+    width, height = min(sizes)
+    print("named tuples:", sorted(sizes), width, height, sizes[1].area())
     root: Node = Node("root")
     root.add(Node("left")).add(Node("leaf"))
     root.add(Node("right"))
@@ -651,6 +658,16 @@ def banner(*rows: str, title: str, width: int = 12) -> None:
         print(row.rjust(width))
 
 
+def area(scale: int = 1, *, width: int, height: int, **others: int) -> int:
+    for name, value in others.items():
+        print("also", name, value)
+    return scale * width * height
+
+
+def tagged(name: str, **attributes: str) -> str:
+    return f"<{name} {' '.join(f'{k}={v}' for k, v in attributes.items())}>"
+
+
 def arguments() -> None:
     section("arguments")
     lines = ["one", "two"]
@@ -659,6 +676,8 @@ def arguments() -> None:
     ends = span([4, -2, 9])
     print(*lines, *ends, sep=" | ")
     print([*lines, "three"])
+    size = {"width": 3, "height": 2}
+    print(area(**size), area(2, **{**size, "width": 5}, depth=4), tagged("p", id="x", lang="en"))
 
 
 def logged(f: Callable[[int], int]) -> Callable[[int], int]:
