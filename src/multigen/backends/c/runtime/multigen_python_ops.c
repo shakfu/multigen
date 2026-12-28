@@ -131,6 +131,182 @@ char* multigen_pyformat_str(const char* s, char fill, char align, int width, int
     return format_pad(0, buf, n, fill, align, width, cap);
 }
 
+static char* format_alloc(size_t size) {
+    char* text = malloc(size);
+    if (!text) mgen_throw(MGEN_ERROR_MEMORY, "out of memory in a format");
+    return text;
+}
+
+long long multigen_spec_size(long long size) {
+    // Python reads a negative width as a sign and a width.
+    if (size < 0 || size > INT_MAX) mgen_unsupported("a computed width or precision is negative or too large");
+    return size;
+}
+
+static char* format_put(char* at, const char* text) {
+    size_t size = strlen(text);
+    memcpy(at, text, size + 1);
+    return at + size;
+}
+
+// Join sign, prefix, digits and the rest, padded to the width. '=' pads after the prefix, and zeros there are grouped.
+static char* format_join(const char* sign, const char* prefix, const char* digits, size_t count, const char* rest,
+                         int every, multigen_spec_t f) {
+    size_t around = strlen(sign) + strlen(prefix) + strlen(rest), room = f.width > 0 ? (size_t)f.width : 0;
+    size_t size = 2 * (count + room) + 4;
+    char* grouped = format_alloc(size);
+    size_t at = size;
+    grouped[--at] = '\0';
+    if (count && f.group) {
+        bool zeros = f.align == '=' && strcmp(f.fill, "0") == 0;
+        long long least = zeros && room > around ? (long long)(room - around) : 0;  // Digits and separators needed.
+        size_t left = count;
+        for (;;) {
+            for (int i = 0; i < every && (left || least > 0 || i == 0); i++, least--) {
+                grouped[--at] = left ? digits[--left] : '0';
+            }
+            if (!left && least <= 0) break;
+            grouped[--at] = f.group;
+            least--;
+        }
+    } else {
+        at -= count;
+        memcpy(grouped + at, digits, count);
+    }
+    size_t shown = around + (size - 1 - at) - strlen(rest) + utf8_len(rest, strlen(rest));
+    size_t pad = room > shown ? room - shown : 0;
+    size_t left = f.align == '<' ? 0 : f.align == '^' ? pad / 2 : pad;
+    char* text = format_alloc(around + (size - at) + pad * strlen(f.fill) + 1);
+    char* p = text;
+    if (f.align == '=') p = format_put(format_put(p, sign), prefix);
+    for (size_t i = 0; i < left; i++) p = format_put(p, f.fill);
+    if (f.align != '=') p = format_put(format_put(p, sign), prefix);
+    p = format_put(format_put(p, grouped + at), rest);
+    for (size_t i = left; i < pad; i++) p = format_put(p, f.fill);
+    free(grouped);
+    return text;
+}
+
+static const char* format_sign(bool negative, char sign) {
+    return negative ? "-" : sign == '+' ? "+" : sign == ' ' ? " " : "";
+}
+
+char* multigen_spec_int(long long v, multigen_spec_t f) {
+    char digits[72];
+    unsigned long long left = v < 0 ? 0ULL - (unsigned long long)v : (unsigned long long)v;
+    unsigned base = f.type == 'b' ? 2 : f.type == 'o' ? 8 : f.type == 'x' || f.type == 'X' ? 16 : 10;
+    size_t at = sizeof digits;
+    do {
+        digits[--at] = (f.type == 'X' ? "0123456789ABCDEF" : "0123456789abcdef")[left % base];
+    } while (left /= base);
+    char prefix[3] = {'0', f.type, '\0'};
+    return format_join(format_sign(v < 0, f.sign), f.prefix && base != 10 ? prefix : "", digits + at,
+                       sizeof digits - at, "", base == 10 ? 3 : 4, f);
+}
+
+char* multigen_spec_float(double v, multigen_spec_t f) {
+    double size = fabs(v);
+    int precision = f.precision < 0 ? 6 : (int)f.precision;
+    bool percent = f.type == '%', general = f.type == 0 && f.precision >= 0 && isfinite(v);
+    size_t cap = (size_t)precision + 350;
+    char* text = format_alloc(cap);
+    if (percent) size *= 100.0;
+    if (f.type == 0 && !general) {
+        multigen_float_repr(size, text);
+    } else if (general) {
+        // As 'g', but a number without an exponent keeps ".0", and takes an exponent one digit sooner.
+        if (precision == 0) precision = 1;
+        snprintf(text, cap, "%.*e", precision - 1, size);
+        int exponent = atoi(strchr(text, 'e') + 1);
+        bool scientific = exponent < -4 || exponent + 1 > precision - 1;
+        if (!scientific) snprintf(text, cap, "%.*f", precision - 1 - exponent, size);
+        char* tail = scientific ? strchr(text, 'e') : text + strlen(text);
+        char* end = tail;
+        if (memchr(text, '.', (size_t)(tail - text))) {
+            while (end[-1] == '0') end--;
+            if (end[-1] == '.') end--;
+        }
+        memmove(end, tail, strlen(tail) + 1);
+        if (!strpbrk(text, ".e")) strcat(text, ".0");
+    } else {
+        char form[] = {'%', '.', '*', percent ? 'f' : f.type, '\0'};
+        snprintf(text, cap, form, precision, size);
+    }
+    if (percent) strcat(text, "%");
+    size_t count = strspn(text, "0123456789");
+    char* rest = format_alloc(strlen(text) + 1);
+    strcpy(rest, text + count);
+    char* made = format_join(format_sign(signbit(v) && !isnan(v), f.sign), "", text, count, rest, 3, f);
+    free(text);
+    free(rest);
+    return made;
+}
+
+char* multigen_spec_str(const char* s, multigen_spec_t f) {
+    char* shown = (multigen_pyformat_str)(s, ' ', '<', 0, (int)f.precision);
+    char* made = format_join("", "", "", 0, shown, 3, f);
+    free(shown);
+    return made;
+}
+
+double multigen_round_float(double x, long long digits) {
+    if (!isfinite(x) || x == 0.0 || digits > 323) return x;
+    char text[700];
+    if (digits >= 0) {
+        snprintf(text, sizeof text, "%.*f", (int)digits, x);
+    } else {
+        snprintf(text, sizeof text, "%.17e", x);
+        long long kept = atoi(strchr(text, 'e') + 1) + digits;  // Digits that stay after the first.
+        if (kept < -1) return copysign(0.0, x);
+        if (kept == -1) {  // It rounds to 0 or to one unit.
+            char unit[32];
+            snprintf(unit, sizeof unit, "5e%lld", -digits - 1);
+            if (fabs(x) <= strtod(unit, NULL)) return copysign(0.0, x);
+            snprintf(unit, sizeof unit, "1e%lld", -digits);
+            return copysign(strtod(unit, NULL), x);
+        }
+        snprintf(text, sizeof text, "%.*e", (int)kept, x);
+    }
+    double made = strtod(text, NULL);
+    if (isinf(made)) mgen_throw(MGEN_ERROR_VALUE, "rounded value too large to represent");
+    return made;
+}
+
+long long multigen_round_int(long long x, long long digits) {
+    if (digits >= 0) return x;
+    if (digits < -19) return 0;
+    __int128 unit = 1;
+    while (digits++ < 0) unit *= 10;
+    __int128 rest = x % unit, whole = x - rest, size = rest < 0 ? -rest : rest;
+    if (size * 2 > unit || (size * 2 == unit && (whole / unit) % 2 != 0)) whole += x < 0 ? -unit : unit;
+    if (whole > LLONG_MAX || whole < LLONG_MIN) mgen_overflow("int result of round() needs more than 64 bits");
+    return (long long)whole;
+}
+
+long long multigen_pow_mod(long long base, long long exponent, long long modulus) {
+    if (modulus == 0) mgen_raise(MGEN_ERROR_VALUE, "pow() 3rd argument cannot be 0");
+    __int128 m = modulus < 0 ? -(__int128)modulus : modulus, b = base % m, result = 1 % m;
+    if (b < 0) b += m;
+    unsigned long long left = exponent < 0 ? 0ULL - (unsigned long long)exponent : (unsigned long long)exponent;
+    if (exponent < 0) {  // Invert the base by Euclid's algorithm.
+        __int128 r = m, next = b, t = 0, u = 1;
+        while (next) {
+            __int128 q = r / next, swap = r - q * next;
+            r = next, next = swap;
+            swap = t - q * u;
+            t = u, u = swap;
+        }
+        if (r != 1) mgen_raise(MGEN_ERROR_VALUE, "base is not invertible for the given modulus");
+        b = t < 0 ? t + m : t;
+        b %= m;
+    }
+    for (; left; left >>= 1) {
+        if (left & 1) result = result * b % m;
+        b = b * b % m;
+    }
+    return (long long)(modulus < 0 && result ? result - m : result);
+}
+
 /**
  * Python bool() function implementations
  */
@@ -317,6 +493,31 @@ void multigen_missing_str(const char* key) {
     mgen_raise(MGEN_KEY_ERROR, mgen_temps.items[mgen_temps.count - 1].memory);
 }
 
+long long multigen_cut(void* data, long long length, size_t width, bool has_start, long long start, bool has_stop,
+                       long long stop, long long step) {
+    long long first;
+    long long count = multigen_slice_adjust(length, has_start, start, has_stop, stop, step, &first);
+    if (count == 0) return 0;
+    if (step < 0) {
+        first += (count - 1) * step;
+        step = -step;
+    }
+    char* base = data;
+    char* cut = malloc((size_t)count * width);
+    if (!cut) abort();
+    char* to = base + (size_t)first * width;
+    for (long long k = 0; k < count; k++) {
+        char* from = base + (size_t)(first + k * step) * width;
+        memcpy(cut + (size_t)k * width, from, width);
+        long long kept = k + 1 < count ? step - 1 : length - (first + k * step) - 1;
+        memmove(to, from + width, (size_t)kept * width);
+        to += (size_t)kept * width;
+    }
+    memcpy(to, cut, (size_t)count * width);
+    free(cut);
+    return count;
+}
+
 void multigen_missing_text(const char* repr) {
     mgen_raise(MGEN_KEY_ERROR, repr);
 }
@@ -347,6 +548,16 @@ void multigen_stable_sort(void* base, size_t count, size_t size, int (*compare)(
     }
     if (from != base) memcpy(base, from, count * size);
     free(spare);
+}
+
+void multigen_check_order(const void* base, size_t count, size_t size, int (*compare)(const void*, const void*)) {
+    for (size_t i = 1; i < count; i++) {
+        const char* at = (const char*)base + i * size;
+        if (compare(at - size, at) == 0) {
+            mgen_unsupported("sorted() of a set: __lt__() leaves two elements unordered, and CPython's set order is "
+                             "not reproduced");
+        }
+    }
 }
 
 void multigen_sort_by_key(void* base, size_t count, size_t size, const void* keys, size_t key_size,

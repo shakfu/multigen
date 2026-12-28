@@ -88,12 +88,8 @@ multigen_error_t multigen_errno_to_error(int errno_val) {
         case EACCES:
         case EPERM:
             return MGEN_ERROR_PERMISSION;
-        case EIO:
-            return MGEN_ERROR_IO;
-        case EINVAL:
-            return MGEN_ERROR_VALUE;
         default:
-            return MGEN_ERROR_RUNTIME;
+            return MGEN_ERROR_IO;
     }
 }
 
@@ -115,7 +111,7 @@ const char* multigen_error_name(multigen_error_t code) {
         case MGEN_ERROR_TYPE:
             return "TypeError";
         case MGEN_ERROR_IO:
-            return "IOError";
+            return "OSError";
         case MGEN_ERROR_FILE_NOT_FOUND:
             return "FileNotFoundError";
         case MGEN_ERROR_PERMISSION:
@@ -130,6 +126,12 @@ const char* multigen_error_name(multigen_error_t code) {
             return "NotImplementedError";
         case MGEN_ERROR_ASSERTION:
             return "AssertionError";
+        case MGEN_ERROR_EOF:
+            return "EOFError";
+        case MGEN_ERROR_NAME:
+            return "NameError";
+        case MGEN_ERROR_UNBOUND_LOCAL:
+            return "UnboundLocalError";
         case MGEN_ERROR_EXIT:
             return "SystemExit";
         default:
@@ -203,6 +205,26 @@ void mgen_exception_init(void) {
     }
 }
 
+static const void** shown;
+static size_t shown_count, shown_capacity;
+
+int multigen_repr_enter(const void* object) {
+    for (size_t i = 0; i < shown_count; i++) {
+        if (shown[i] == object) return 0;
+    }
+    if (shown_count == shown_capacity) {
+        shown_capacity = shown_capacity ? 2 * shown_capacity : 16;
+        shown = realloc(shown, shown_capacity * sizeof *shown);
+        if (!shown) abort();
+    }
+    shown[shown_count++] = object;
+    return 1;
+}
+
+void multigen_repr_leave(void) {
+    shown_count--;
+}
+
 int mgen_try_push(void) {
     if (mgen_exception_depth >= MGEN_MAX_TRY_DEPTH - 1) {
         // Continuing would run the try without a frame, so its handlers could not fire.
@@ -213,6 +235,7 @@ int mgen_try_push(void) {
     mgen_exception_stack[mgen_exception_depth].active = 1;
     mgen_exception_stack[mgen_exception_depth].temps = mgen_temps.count;
     mgen_exception_stack[mgen_exception_depth].owners = mgen_owners;
+    mgen_exception_stack[mgen_exception_depth].shown = shown_count;
     return mgen_exception_depth;
 }
 
@@ -256,6 +279,7 @@ static void throw_object(multigen_error_t type, const char* message, int exact, 
     }
     int frame = mgen_exception_depth;
     // The functions being left are still on the stack, so their locals can be dropped.
+    shown_count = mgen_exception_stack[frame].shown;
     while (mgen_owners != mgen_exception_stack[frame].owners) {
         mgen_owner_t* owner = mgen_owners;
         mgen_owners = owner->outer;
@@ -292,6 +316,17 @@ void* mgen_caught_object(void) {
 
 void mgen_throw(multigen_error_t type, const char* message) {
     throw_message(type, message, 0);
+}
+
+void mgen_unbound(const char* name, int kind) {
+    static const char* const texts[] = {
+        "cannot access local variable '%s' where it is not associated with a value",
+        "cannot access free variable '%s' where it is not associated with a value in enclosing scope",
+        "name '%s' is not defined",
+    };
+    char message[512];
+    snprintf(message, sizeof message, texts[kind], name);
+    mgen_raise(kind == 0 ? MGEN_ERROR_UNBOUND_LOCAL : MGEN_ERROR_NAME, message);
 }
 
 void mgen_raise(multigen_error_t type, const char* message) {

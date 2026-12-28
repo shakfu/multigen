@@ -1,4 +1,4 @@
-"""C196: a set of instances; only lists and dicts of instances are translated."""
+"""C196: an empty set of instances."""
 
 
 class P:

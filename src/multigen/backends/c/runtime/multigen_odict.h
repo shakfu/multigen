@@ -104,6 +104,12 @@ static inline MGEN_ODICT_M(_value)* MGEN_ODICT_M(_insert_or_assign)(MGEN_ODICT_T
     return &self->data[self->size++];
 }
 
+/* The entry that popitem() removes. */
+static inline const MGEN_ODICT_M(_value)* MGEN_ODICT_M(_last)(const MGEN_ODICT_T* self) {
+    if (!self->size) MGEN_RAISE(MGEN_KEY_ERROR, "'popitem(): dictionary is empty'");
+    return &self->data[self->size - 1];
+}
+
 static inline MGEN_ODICT_M(_iter) MGEN_ODICT_M(_begin)(const MGEN_ODICT_T* self) {
     MGEN_ODICT_M(_iter) it = {self->size ? self->data : NULL, self->data + self->size, self, self->size, self->removals};
     return it;

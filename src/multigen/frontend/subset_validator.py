@@ -225,15 +225,20 @@ FORM_LOOP_OVER_ELEMENT = "loop_over_element"
 FORM_LOOP_OVER_CALL = "loop_over_call"
 FORM_NEGATIVE_INDEX = "negative_index"
 FORM_SORT_KEY = "sort_key"
+FORM_COLLECTIONS = "collections"  # `defaultdict(lambda: ...)` and `default_factory=lambda: deque()`
 FORM_STARRED = "starred"  # `first, *rest = xs`, `f(*xs)`, `[*xs]`
 FORM_MATCH = "match"
+FORM_SEVERAL_ITEMS = "several_items"  # `with a as f, b as g`
 FORM_OPTIONAL = "optional"
 FORM_TUPLE = "tuple"
 FORM_INSTANCE_FIELD = "instance_field"
 FORM_ABSTRACT_METHOD = "abstract_method"  # @abstractmethod, and NotImplementedError
 FORM_CLASS_MEMBER = "class_member"  # class attributes without an annotation, and @property
 FORM_REPEAT = "repeat"  # `str * int` and `list * int`
+FORM_CLASS_OPERATOR = "class_operator"  # `a @ b`, which only a class of the program defines
+FORM_FORMAT = "format"  # `{x!r}`, and every format specification
 FORM_GLOBAL = "global"  # `global x`
+FORM_CALLABLES = "callables"  # `Callable[[int], str]`, lambdas, nested functions and `nonlocal`
 FORM_NAMED = "named"  # `x := value`
 FORM_NESTED_LOOPS = "nested_loops"  # several `for` clauses in a comprehension
 FORM_ENUM = "enum"  # classes that inherit from Enum
@@ -387,6 +392,18 @@ def _sort_key_ids(tree: ast.AST) -> frozenset[int]:
     )
 
 
+def _factory_ids(tree: ast.AST) -> frozenset[int]:
+    """Identify the lambdas without arguments that make the default of a defaultdict, or of a dataclass field."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = ast.unparse(node.func).split(".")[-1]
+            given = node.args[:1] if name == "defaultdict" else []
+            given += [k.value for k in node.keywords if name == "field" and k.arg == "default_factory"]
+            found |= {id(a) for a in given if isinstance(a, ast.Lambda) and not ast.unparse(a.args)}
+    return frozenset(found)
+
+
 @dataclass(frozen=True)
 class ValidationContext:
     """Where a node sits, for rules whose meaning depends on position."""
@@ -396,6 +413,7 @@ class ValidationContext:
     receivers: frozenset[int] = frozenset()
     int_true_divisions: frozenset[int] = frozenset()
     sort_keys: frozenset[int] = frozenset()
+    factories: frozenset[int] = frozenset()
 
     def in_annotation(self, node: ast.AST) -> bool:
         """Whether this node is part of a type annotation."""
@@ -462,13 +480,19 @@ class StaticPythonSubsetValidator:
         result = ValidationResult(is_valid=True, tier=SubsetTier.TIER_1_FUNDAMENTAL)
         max_tier = SubsetTier.TIER_1_FUNDAMENTAL
         self._module_exceptions = self._find_exception_classes(tree)
+        self._module_functions = {n.name for n in getattr(tree, "body", []) if isinstance(n, ast.FunctionDef)}
 
+        # Where a class defines `/`, only the backend's types tell its instances from numbers.
+        divides = FORM_CLASS_OPERATOR in self.permitted_forms and any(
+            isinstance(n, ast.FunctionDef) and n.name in ("__truediv__", "__itruediv__") for n in ast.walk(tree)
+        )
         context = ValidationContext(
             annotation_nodes=_annotation_node_ids(tree),
             items_targets=_items_target_ids(tree),
             receivers=receiver_arg_ids(tree),
-            int_true_divisions=_int_true_division_ids(tree),
+            int_true_divisions=frozenset() if divides else _int_true_division_ids(tree),
             sort_keys=_sort_key_ids(tree),
+            factories=_factory_ids(tree),
         )
 
         # Check each node against our rules
@@ -569,9 +593,13 @@ class StaticPythonSubsetValidator:
         if not recognised:
             if FORM_DELETE_ITEM in self.permitted_forms and isinstance(node, (ast.Delete, ast.Del)):
                 return result  # The backend takes `del c[k]` and refuses the other targets.
+            if FORM_CALLABLES in self.permitted_forms and isinstance(node, ast.Nonlocal):
+                return result
             if FORM_GLOBAL in self.permitted_forms and isinstance(node, ast.Global):
                 return result
             if FORM_STARRED in self.permitted_forms and isinstance(node, ast.Starred):
+                return result
+            if FORM_CLASS_OPERATOR in self.permitted_forms and isinstance(node, ast.MatMult):
                 return result
             if FORM_NAMED in self.permitted_forms and isinstance(node, ast.NamedExpr):
                 return result
@@ -738,7 +766,11 @@ class StaticPythonSubsetValidator:
                 "valid": 'f"Result: {x}"\nf"Pi: {pi:.2f}"\nf"Hex: {n:x}"',
                 "invalid": 'f"Value: {x!r}"  # Conversion flags not supported',
             },
-            constraints=["Format specs: .Nf, d, x, X, o, e, E, %", "No conversion flags (!r, !s, !a)"],
+            constraints=[
+                "Format specs: .Nf, d, x, X, o, e, E, %",
+                "No conversion flags (!r, !s, !a)",
+                "The `c` profile accepts other specs, a computed width, !r and !s",
+            ],
         )
 
         # Tier 2: Structured Data (Feasible)
@@ -817,7 +849,7 @@ class StaticPythonSubsetValidator:
             name="Lists",
             tier=SubsetTier.TIER_2_STRUCTURED,
             status=FeatureStatus.PARTIALLY_SUPPORTED,
-            description="Lists as arrays with size tracking. The `c` profile also accepts `del xs[i]` and `del d[k]`",
+            description="Lists as arrays with size tracking. The `c` profile also accepts `del xs[i]`, `del xs[i:j]` and `del d[k]`",
             ast_nodes=[ast.List],
             validator=self._validate_list,
             constraints=["Fixed size or bounded growth", "Homogeneous element types"],
@@ -974,10 +1006,12 @@ class StaticPythonSubsetValidator:
             name="Lambda Functions",
             tier=SubsetTier.TIER_4_UNSUPPORTED,
             status=FeatureStatus.NOT_SUPPORTED,
-            description="Lambda functions require function pointer support",
+            description="Lambda functions require function pointer support. The `c` profile accepts them",
             ast_nodes=[ast.Lambda],
             context_matcher=lambda node, context: (
-                FORM_SORT_KEY not in self.permitted_forms or id(node) not in context.sort_keys
+                FORM_CALLABLES not in self.permitted_forms
+                and (FORM_SORT_KEY not in self.permitted_forms or id(node) not in context.sort_keys)
+                and (FORM_COLLECTIONS not in self.permitted_forms or id(node) not in context.factories)
             ),
         )
 
@@ -1014,7 +1048,11 @@ class StaticPythonSubsetValidator:
             description="Basic with statement for file I/O (single context manager)",
             ast_nodes=[ast.With],
             diagnose=self._diagnose_with_statement,
-            constraints=["Single context manager only", "File operations only", "Requires 'as' binding"],
+            constraints=[
+                "Single context manager only, except in the `c` profile",
+                "File operations only",
+                "Requires 'as' binding",
+            ],
             c_mapping="RAII in C++, defer in Go, bracket in Haskell",
             examples={
                 "valid": 'with open("file.txt", "r") as f:\n    content = f.read()',
@@ -1055,6 +1093,8 @@ class StaticPythonSubsetValidator:
             allowed_decorators.add("abstractmethod")
         if FORM_CLASS_MEMBER in self.permitted_forms:
             allowed_decorators.add("property")
+        if FORM_CALLABLES in self.permitted_forms:
+            allowed_decorators |= self._module_functions
         for decorator in node.decorator_list:
             if isinstance(decorator, ast.Attribute) and FORM_CLASS_MEMBER in self.permitted_forms:
                 if ast.unparse(decorator) in (f"{node.name}.setter", "abc.abstractmethod"):
@@ -1065,7 +1105,7 @@ class StaticPythonSubsetValidator:
                     f"Function '{node.name}' at line {node.lineno}: decorator '@{decorator.id}' is not allowed",
                     decorator,
                     feature="Function Definitions",
-                    remediation=f"Remove '@{decorator.id}'. Supported: {', '.join(sorted(allowed_decorators))}.",
+                    remediation=f"Remove '@{decorator.id}'. Supported: {', '.join(sorted(allowed_decorators - self._module_functions))}.",
                     function=node.name,
                     decorator=decorator.id,
                 )
@@ -1134,6 +1174,8 @@ class StaticPythonSubsetValidator:
                     return False
             elif isinstance(stmt, ast.Pass):
                 continue  # Pass statements are OK
+            elif FORM_CLASS_OPERATOR in self.permitted_forms and stmt is node.body[0] and ast.get_docstring(node):
+                continue
             else:
                 return False  # Other statements not allowed
 
@@ -1254,7 +1296,7 @@ class StaticPythonSubsetValidator:
 
     def _diagnose_f_string(self, node: ast.AST, context: ValidationContext) -> Optional[Diagnostic]:
         """Validate f-string constraints."""
-        if isinstance(node, ast.JoinedStr):
+        if isinstance(node, ast.JoinedStr) and FORM_FORMAT not in self.permitted_forms:
             # Check each formatted value in the f-string
             for value in node.values:
                 if isinstance(value, ast.FormattedValue):
@@ -1324,7 +1366,8 @@ class StaticPythonSubsetValidator:
         """The exceptions a program may name."""
         extra = {"NotImplementedError"} if FORM_ABSTRACT_METHOD in self.permitted_forms else set()
         if FORM_EXCEPTION_CLASS in self.permitted_forms:
-            extra.add("AssertionError")
+            extra |= {"AssertionError", "EOFError", "OSError", "IOError", "FileNotFoundError", "PermissionError"}
+            extra |= {"NameError", "UnboundLocalError"}
         if FORM_EXIT in self.permitted_forms:
             extra.add("SystemExit")
         return SUPPORTED_EXCEPTIONS | extra | self._module_exceptions
@@ -1411,12 +1454,11 @@ class StaticPythonSubsetValidator:
         """Validate with statement constraints.
 
         Only basic with statements are supported. Rejects:
-        - Multiple context managers in a single with
+        - Multiple context managers in a single with, unless the profile permits them
         - Context managers without 'as' variable binding
         """
         if isinstance(node, ast.With):
-            # Only allow single context manager
-            if len(node.items) > 1:
+            if len(node.items) > 1 and FORM_SEVERAL_ITEMS not in self.permitted_forms:
                 return self._diagnostic(
                     RuleId.MULTIPLE_CONTEXT_MANAGERS,
                     "Multiple context managers in single 'with' not supported "
@@ -1427,8 +1469,7 @@ class StaticPythonSubsetValidator:
                 )
 
             # Require variable binding
-            item = node.items[0]
-            if item.optional_vars is None:
+            if any(item.optional_vars is None for item in node.items):
                 return self._diagnostic(
                     RuleId.CONTEXT_MANAGER_BINDING,
                     "Context manager requires 'as' variable binding "

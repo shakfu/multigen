@@ -1,4 +1,4 @@
-"""C210: == of lists of lists is refused."""
+"""C210: == of lists of lists compares the inner lists."""
 
 
 def main() -> None:

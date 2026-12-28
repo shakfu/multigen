@@ -124,7 +124,8 @@ From `TODO.md` and the test tables. Each must be fixed or refused.
   and calls take default values and keyword arguments (`c280`). A dataclass field may hold an instance (`c284`),
   and a sort key may be a tuple (`c285`). Tuples are values, dict keys and set elements, and `enumerate` and `zip`
   work (`c298` to `c306`). `copy`, `reversed`, set operators and
-  `min` and `max` of strings do too (`c322` to `c327`). Still refused: `dict.popitem` and `del xs[i:j]`.
+  `min` and `max` of strings do too (`c322` to `c327`). `dict.popitem`, `del xs[i:j]`,
+  `|` of dicts and `default=` do as well (`c660` to `c666`).
 - `except X as e` gives `str(e)` (`c207`). A text that varies between CPython versions, such as that of `1 // 0`, stops the
   program when it is read (`c212`).
 - Type gaps: unannotated retyping keeps the first type.
@@ -208,7 +209,7 @@ Final refusals satisfy criterion 1. Gaps stay refused until fixed and count unde
 | Final | `c328`, `c329` `reversed()` that is kept, or zipped while the loop changes its list | Python reads the list as it changes; use `list(reversed(xs))` |
 | Final | `c319`, `c320` a dict view kept or compared | It follows its dict; use `list(d.keys())` |
 | Gap | `c159` non-int element under a bare `list`, `dict` or `set` annotation | `TODO.md` |
-| Final | `c208` `del` of a name or a slice | C has no unbound locals; `del xs[i:j]` is a gap |
+| Final | `c208` `del` of a name | A C variable cannot be removed |
 | Final | `c209` a caught exception used other than as text | C keeps its type and text only |
 | ~~Gap~~ Fixed | `c149` `==` of two lists of `int`, `float` or `str` | `c205` |
 | Gap | `c210` `==` of other containers | |

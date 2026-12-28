@@ -9,9 +9,10 @@ import math
 import os
 import sys
 from abc import ABC, abstractmethod
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum, StrEnum, auto
-from typing import NamedTuple, NoReturn
+from typing import Callable, Iterator, NamedTuple, NoReturn, TextIO
 
 VERSION: str = "C backend"
 LIMIT: int = 10 * 3 + 2
@@ -57,6 +58,10 @@ def strings() -> None:
     print(", ".join("one two three".split()))
     ratio: float = 0.256
     print(f"[{word:>16}] [{LIMIT:05d}] [{LIMIT:x}] [{ratio:.1%}] [{ratio:8.2f}]")
+    pad: int = 10
+    print(f"[{word!r:>{pad + 8}}] [{1234567.5:,.2f}] [{LIMIT:+d}] {ratio=}")
+    print("%-6s|%05.1f|%d%%" % ("row", 2.5, 40), "{0}-{1:*^7}-{0}".format("a", "b"))
+    print(hex(255), oct(8), bin(5), divmod(17, 5), pow(3, 4, 5), round(2.675, 2))
 
 
 # Text
@@ -189,6 +194,10 @@ def containers() -> None:
     print(max(queue, key=len), min(queue, key=lambda w: w[1]), max(counts, key=counts.get))
     print("by count, then name:", sorted(counts, key=lambda w: (-counts[w], w)))
     del counts["and"]
+    print(counts | {"dog": 1}, counts.popitem(), max([n for n in squares if n > 99], default=-1))
+    squares *= 2
+    del squares[2:-2]
+    print(squares)
     print(counts.pop("the"), counts.pop("dog", 0), counts.setdefault("cow", 1), counts)
     prime: list[bool] = [n > 1 for n in range(12)]
     for n in range(2, 12):
@@ -433,6 +442,87 @@ def class_members() -> None:
         print("caught through its base:", e)
 
 
+@dataclass(frozen=True, order=True)
+class Cell:
+    """A frozen dataclass is a dict key and a set element."""
+
+    x: int
+    y: int
+
+    def __add__(self, other: "Cell") -> "Cell":
+        return Cell(self.x + other.x, self.y + other.y)
+
+
+class Playlist:
+    def __init__(self, *songs: str) -> None:
+        self.songs: list[str] = list(songs)
+
+    def __len__(self) -> int:
+        return len(self.songs)
+
+    def __getitem__(self, i: int) -> str:
+        return self.songs[i]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.songs)
+
+    def __iadd__(self, song: str) -> "Playlist":
+        self.songs.append(song)
+        return self
+
+
+def special_methods() -> None:
+    section("operators and instances as keys")
+    steps = [Cell(1, 0), Cell(0, 1)]
+    distance = {Cell(0, 0): 0}
+    for here in [Cell(0, 0), Cell(1, 0), Cell(0, 1)]:
+        for step in steps:
+            distance.setdefault(here + step, distance[here] + 1)
+    print(distance)
+    print(max(distance), Cell(1, 1) in distance, sorted({Cell(2, 1), Cell(1, 2), Cell(2, 1)}))
+    songs = Playlist("intro", "theme")
+    songs += "coda"
+    print(len(songs), songs[-1], [s.upper() for s in songs], "theme" in songs)
+
+
+def nested_containers() -> None:
+    section("nested containers")
+    roads: dict[str, dict[str, int]] = {"home": {"park": 4, "mill": 2}, "mill": {"park": 1}, "park": {}}
+    roads["park"]["lake"] = 7
+    roads["home"]["park"] -= 1
+    print(roads, roads["home"]["mill"] + roads["mill"]["park"])
+    towns: dict[str, set[str]] = {}
+    for start, ends in roads.items():
+        for end in ends:
+            towns.setdefault(end, set()).add(start)
+    print("roads into:", {town: sorted(starts) for town, starts in sorted(towns.items())})
+    print(towns["park"] == {"mill", "home"}, roads["mill"] == {"park": 1}, {"park": 1} in list(roads.values()))
+    people: list[dict[str, str]] = [{"name": "Ada", "job": "maths"}, {"name": "Alan"}]
+    print([p.get("job", "unknown") for p in people], sorted(people, key=lambda p: p["name"])[-1])
+
+
+def collection_classes() -> None:
+    section("defaultdict, Counter and deque")
+    roads: defaultdict[str, list[str]] = defaultdict(list)
+    for a, b in [("home", "park"), ("park", "lake"), ("home", "mill"), ("mill", "lake"), ("lake", "cave")]:
+        roads[a].append(b)
+        roads[b].append(a)
+    steps = {"home": 0}
+    queue = deque(["home"])
+    while queue:
+        place = queue.popleft()
+        for following in roads[place]:
+            if following not in steps:
+                steps[following] = steps[place] + 1
+                queue.append(following)
+    print(steps)
+    letters = Counter("mississippi")
+    print(letters.most_common(2), letters - Counter("miss"))
+    recent: deque[int] = deque(maxlen=3)
+    recent.extend(range(10))
+    print(recent, sum(recent))
+
+
 # Exceptions and files
 
 
@@ -571,6 +661,39 @@ def arguments() -> None:
     print([*lines, "three"])
 
 
+def logged(f: Callable[[int], int]) -> Callable[[int], int]:
+    calls = 0
+
+    def wrapper(n: int) -> int:
+        nonlocal calls
+        calls += 1
+        print("call", calls, "with", n)
+        return f(n)
+
+    return wrapper
+
+
+@logged
+def doubled(n: int) -> int:
+    return n * 2
+
+
+OPERATIONS: dict[str, Callable[[int, int], int]] = {"+": lambda a, b: a + b, "*": lambda a, b: a * b, "max": max}
+
+
+def functions() -> None:
+    section("functions as values")
+    print(doubled(4) + doubled(5))
+    print([OPERATIONS[name](6, 7) for name in ["+", "*", "max"]])
+    log: list[str] = []
+    listeners: list[Callable[[str], None]] = [log.append, lambda text: print("heard", text)]
+    for listener in listeners:
+        listener("hello")
+    listeners.remove(log.append)
+    print(log, len(listeners))
+    print(list(map(str.upper, ["a", "b"])), sum(filter(lambda n: n % 2 == 1, range(6))))
+
+
 def unnamed_results() -> None:
     section("results used without a name")
     words = ["pear", "fig", "apple"]
@@ -615,6 +738,17 @@ def exceptions() -> None:
         stop("no more input")
     except SystemExit as e:
         print("exit stopped:", e)
+    try:
+        print("last even:", last_even([1, 4, 6]), last_even([3, 5]))
+    except UnboundLocalError as e:
+        print("no even number:", e)
+
+
+def last_even(xs: list[int]) -> int:
+    for x in xs:
+        if x % 2 == 0:
+            found = x
+    return found
 
 
 def stop(reason: str) -> NoReturn:
@@ -635,6 +769,13 @@ def attempt(n: int) -> str:
         print("cleanup", n)
 
 
+def numbered(source: TextIO, target: TextIO = sys.stdout) -> int:
+    count: int = 0
+    for count, line in enumerate(source, 1):
+        print(count, line.strip(), file=target)
+    return count
+
+
 def files() -> None:
     section("files")
     path: str = "/tmp/multigen_demo.txt"
@@ -644,6 +785,18 @@ def files() -> None:
     with open(path) as f:
         text: str = f.read()
     print(os.path.exists(path), text.count("\n"), text[:10])
+    with open(path) as f:
+        numbered(f)
+    copy: str = "/tmp/multigen_demo_copy.txt"
+    with open(path) as source, open(copy, "w") as target:
+        print("copied", numbered(source, target), "lines")
+    try:
+        with open("/tmp/no such file") as f:
+            print(f.read())
+    except OSError as e:
+        print(e)
+    print("arguments:", len(sys.argv) - 1)
+    print("this goes to stderr", file=sys.stderr)
 
 
 def main() -> None:
@@ -659,10 +812,14 @@ def main() -> None:
     classes()
     inheritance()
     class_members()
+    special_methods()
+    nested_containers()
+    collection_classes()
     enums()
     optional_values()
     tuples()
     arguments()
+    functions()
     unnamed_results()
     exceptions()
     files()

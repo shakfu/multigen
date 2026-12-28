@@ -20,8 +20,8 @@ def test_instance_is_true_unless_its_class_decides() -> None:
     assert "((p) != NULL)" in convert(plain + use)
     for source in (plain, data):
         for method, result in (("__bool__(self) -> bool", "False"), ("__len__(self) -> int", "0")):
-            with pytest.raises(UnsupportedFeatureError, match=f"The truth value of p calls {method[:7]}"):
-                convert(f"{source}\n    def {method}:\n        return {result}\n{use}")
+            c_code = convert(f"{source}\n    def {method}:\n        return {result}\n{use}")
+            assert f"P_{method.partition('(')[0]}((P*)__mgen_tested)" in c_code
 
 
 def test_str_condition_tests_the_first_byte() -> None:
@@ -35,7 +35,8 @@ def test_str_condition_tests_the_first_byte() -> None:
         ("    return 1 if n else 2.5\n", "may yield double or int"),
         ("    x: float = n or 1.5\n    return 0\n", "may yield double or int"),
         ('    s: str = "a"\n    s -= 2\n    return 0\n', r"s -= 2 is not supported on a char\*"),
-        ("    xs: list[int] = [1]\n    xs *= 2\n    return 0\n", r"xs \*= 2 is not supported on a vec_int"),
+        ("    xs: list[int] = [1]\n    xs -= [1]\n    return 0\n", r"xs -= \[1\] is not supported on a vec_int"),
+        ("    xs: list[int] = [1]\n    xs *= 1.5\n    return 0\n", "repeated an int number of times"),
         ("    xs: list[int] = [1]\n    ys: list[int] = xs * 1.5\n    return 0\n", r"xs \* 1.5 is not supported"),
         ("    xs: list[int] = [1]\n    fs: list[float] = [1.5]\n    xs += fs\n    return 0\n", "Extending a vec_int"),
         ('    print(n, file="x")\n    return 0\n', r"print\(file=...\) is not supported"),

@@ -220,6 +220,7 @@ def test_slash_equals_on_unknown_target_is_rejected():
         ("try:\n    pass\nexcept OSError:\n    pass\n", False),
         ("try:\n    pass\nexcept (ValueError, KeyError):\n    pass\n", False),
         ('raise OSError("x")\n', False),
+        ("try:\n    pass\nexcept UnboundLocalError:\n    pass\n", False),
         ("raise ValueError\n", False),
     ],
 )
@@ -234,7 +235,10 @@ def test_exception_forms(body, valid):
     [
         ("try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\n", True),
         ("try:\n    pass\nexcept (ValueError, KeyError):\n    pass\n", True),
-        ("try:\n    pass\nexcept (ValueError, OSError):\n    pass\n", False),
+        ("try:\n    pass\nexcept (ValueError, OSError):\n    pass\n", True),
+        ("try:\n    pass\nexcept (ValueError, MemoryError):\n    pass\n", False),
+        ("try:\n    pass\nexcept UnboundLocalError as e:\n    pass\n", True),
+        ('raise NameError("x")\n', True),
         ("try:\n    pass\nexcept (ValueError, KeyError) as e:\n    pass\n", True),
         ("try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    pass\nfinally:\n    pass\n", True),
     ],

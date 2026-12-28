@@ -218,8 +218,23 @@ static inline void mgen_check_set_size(ptrdiff_t now, ptrdiff_t before) {
         return strcmp(cstr_str((const cstr*)a), cstr_str((const cstr*)b)); \
     }
 
-/* str.split(), for a program that declares vec_cstr. */
+/* str.split(), the lines of a file and sys.argv, for a program that declares vec_cstr. */
 #define MGEN_DEFINE_SPLIT \
+    static inline vec_cstr* multigen_lines(FILE* f) { \
+        vec_cstr lines = {0}; \
+        for (;;) { \
+            char* line = (multigen_file_readline)(f); \
+            bool ended = *line == 0; \
+            if (!ended) vec_cstr_push(&lines, cstr_from(line)); \
+            free(line); \
+            if (ended) return vec_cstr_box(lines); \
+        } \
+    } \
+    static inline vec_cstr* multigen_arguments(void) { \
+        vec_cstr given = {0}; \
+        for (int i = 0; i < mgen_argument_count; i++) vec_cstr_push(&given, cstr_from(mgen_argument_values[i])); \
+        return vec_cstr_box(given); \
+    } \
     static inline vec_cstr* multigen_str_split(const char* text, const char* sep) { \
         vec_cstr words = {0}; \
         size_t size; \
@@ -239,6 +254,10 @@ static inline void mgen_check_set_size(ptrdiff_t now, ptrdiff_t before) {
 #define multigen_chr(...) mgen_temp_str(multigen_chr(__VA_ARGS__))
 #define multigen_file_read(...) mgen_temp_str(multigen_file_read(__VA_ARGS__))
 #define multigen_file_readline(...) mgen_temp_str(multigen_file_readline(__VA_ARGS__))
+#define multigen_spec_float(...) mgen_temp_str(multigen_spec_float(__VA_ARGS__))
+#define multigen_spec_int(...) mgen_temp_str(multigen_spec_int(__VA_ARGS__))
+#define multigen_spec_str(...) mgen_temp_str(multigen_spec_str(__VA_ARGS__))
+#define multigen_input(...) mgen_temp_str(multigen_input(__VA_ARGS__))
 #define multigen_int_to_string(...) mgen_temp_str(multigen_int_to_string(__VA_ARGS__))
 #define multigen_pyformat_str(...) mgen_temp_str(multigen_pyformat_str(__VA_ARGS__))
 #define multigen_sb_finish(...) mgen_temp_str(multigen_sb_finish(__VA_ARGS__))

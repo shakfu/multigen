@@ -27,7 +27,7 @@ FIELD = "mgen_item_"
 UNPACK, ITEM, REPR = "mgen_unpack", "mgen_item", "mgen_repr"  # Calls the converter translates itself.
 REST = "mgen_rest"  # The list of a starred target, from a value and the number of elements before and after it.
 MATCHES = "mgen_matches"  # A test of `match` that depends on the type of a value.
-_HELPERS = ("equal", "less", "atmost")
+_HELPERS = ("equal", "less", "atmost", "eq", "lt", "le", "gt", "ge")  # The last five compare dataclasses.
 
 
 def is_tuple_helper(name: str) -> bool:

@@ -128,14 +128,26 @@ multigen_error_t multigen_write_file(const char* filename, const char* content);
 multigen_error_t multigen_append_file(const char* filename, const char* content);
 
 /**
- * Methods of a text file opened by `with open(...) as f`. Errors raise via mgen_throw.
- * Reads translate "\r\n" and "\r" to "\n", as Python's text mode does, and return heap strings.
+ * Methods of a text file opened by `with open(...) as f`. Errors raise OSError.
+ * Reads translate "\r\n" and "\r" to "\n", as Python's open() does but its stdin does not, and return heap strings.
  * write returns the number of code points written, as Python's does.
  */
+#define mgen_stdin stdin
+#define mgen_stdout stdout
+#define mgen_stderr stderr
+FILE* multigen_file_open(const char* name, const char* mode);
 long long multigen_file_write(FILE* f, const char* s);
 char* multigen_file_read(FILE* f);
 char* multigen_file_readline(FILE* f);
 void multigen_file_close(FILE* f);
+
+/* input(): shows the prompt, and returns a line of stdin without its end. Raises EOFError where there is none. */
+char* multigen_input(const char* prompt);
+
+/* What main() was given, for sys.argv. */
+extern int mgen_argument_count;
+extern char** mgen_argument_values;
+void multigen_set_arguments(int count, char** values);
 
 /**
  * Context manager-style file operations

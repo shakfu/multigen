@@ -20,7 +20,7 @@ from multigen.backends.haskell.converter import MultiGenPythonToHaskellConverter
 from multigen.backends.ocaml.converter import MultiGenPythonToOCamlConverter
 from multigen.backends.rust.converter import MultiGenPythonToRustConverter
 from multigen.errors import UnsupportedFeatureError
-from multigen.frontend.subset_validator import StaticPythonSubsetValidator
+from multigen.frontend.subset_validator import FORM_SEVERAL_ITEMS, StaticPythonSubsetValidator
 
 
 class TestContextManagerValidation:
@@ -50,6 +50,8 @@ def copy_file(src: str, dst: str) -> None:
         result = self.validator.validate_code(code)
         assert not result.is_valid
         assert any("multiple" in v.lower() for v in result.violations)
+        permitting = StaticPythonSubsetValidator(frozenset({FORM_SEVERAL_ITEMS}))
+        assert permitting.validate_code(code).is_valid
 
     def test_context_manager_without_as_rejected(self) -> None:
         """Context manager without 'as' binding should be rejected."""
@@ -119,12 +121,12 @@ def read_file(filename: str) -> str:
     return content
 """
         c = self.converter.convert_code(code)
-        assert "fopen" in c
+        assert 'multigen_file_open(filename, "r")' in c
         assert "fclose" in c
         assert "FILE*" in c
 
     def test_null_check(self) -> None:
-        """Test that NULL check is generated."""
+        """The file is opened by the runtime function that raises OSError where fopen gives NULL."""
         code = """
 def read_file(path: str) -> int:
     with open(path, "r") as f:
@@ -132,7 +134,7 @@ def read_file(path: str) -> int:
     return x
 """
         c = self.converter.convert_code(code)
-        assert "NULL" in c
+        assert 'multigen_file_open(path, "r")' in c
 
     def test_write_mode(self) -> None:
         """Test write mode handling."""
@@ -154,7 +156,7 @@ def write_file(path: str) -> None:
             ("with open(p, m) as f:\n        s: str = f.read()", "mode must be a string literal"),
             ('with open(p, newline="") as f:\n        s: str = f.read()', "newline= is not supported"),
             ("with open(p) as f:\n        s: str = f.read(3)", "with a size is not supported"),
-            ("with open(p) as f:\n        n: int = len(f.readlines())", "readlines() is not supported"),
+            ("with open(p) as f:\n        f.seek(0)", "seek() is not supported"),
             ("with open(p) as f:\n        s: str = f.read()\n    t: str = f.read()", "after its with block"),
         ],
     )
@@ -335,4 +337,4 @@ def append_file(path: str) -> None:
 """
         c = converter.convert_code(code)
         # 'a' mode should still work (treated as read-like for now)
-        assert "fopen" in c
+        assert 'multigen_file_open(path, "a")' in c

@@ -1,4 +1,4 @@
-"""C98: two context managers in one with are refused."""
+"""C98: two context managers in one with."""
 
 
 def main() -> int:

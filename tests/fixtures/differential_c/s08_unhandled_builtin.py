@@ -2,7 +2,7 @@
 
 
 def main() -> int:
-    print(divmod(7, 2))
+    print(ascii("a"))
     return 0
 
 

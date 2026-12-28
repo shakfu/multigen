@@ -31,7 +31,7 @@ def convert(code: str) -> str:
             "compares 'A' values by identity",
         ),
         ("import os\ndef f() -> int:\n    return os.getpid()\n", r"os.getpid\(\) is not supported"),
-        ("import sys\ndef f() -> int:\n    return len(sys.argv)\n", "sys.argv is not supported"),
+        ("import sys\ndef f() -> int:\n    return len(sys.path)\n", "sys.path is not supported"),
         ("from os.path import exists\n", "from os.path import exists is not supported"),
     ],
 )

@@ -50,7 +50,7 @@ def own_named(node: ast.AST) -> Iterator[ast.NamedExpr]:
 def typed_as_target(
     method: Callable[[MultiGenPythonToCConverter, Any], _Result],
 ) -> Callable[[MultiGenPythonToCConverter, Any], _Result]:
-    """Give a query about an expression's type the target of `:=` once it is declared, and its value before that."""
+    """Give a query about an expression's type the target of a declared `:=`, or the method call an operator makes."""
 
     @wraps(method)
     def query(self: MultiGenPythonToCConverter, expr: ast.expr) -> _Result:
@@ -58,6 +58,8 @@ def typed_as_target(
             target: ast.expr = expr.target
             declared = not isinstance(target, ast.Name) or target.id in self.variable_context
             expr = target if declared else expr.value
+        if (called := self._class_operators.call(expr)) is not None:
+            expr = called
         return method(self, expr)
 
     return query

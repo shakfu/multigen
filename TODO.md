@@ -2,7 +2,7 @@
 
 ## Medium
 
-- [ ] **f-string format specs are wrong on every backend but C.** C++ and Go print wrong values (`{2**40:d}` is `0` in C++, `%` shifts later arguments); OCaml, Haskell and Rust fail to build; LLVM refuses f-strings. The shared `format_spec_to_printf` pastes the Python spec into printf. Fixed in C by parsing the spec at conversion time.
+- [ ] **f-string format specs are wrong on every backend but C.** C++ and Go print wrong values (`{2**40:d}` is `0` in C++, `%` shifts later arguments); OCaml, Haskell and Rust fail to build; LLVM refuses f-strings. The shared `format_spec_to_printf` pastes the Python spec into printf. A computed width, as in `f"{n:>{w}}"`, is dropped without a diagnostic. Fixed in C by parsing the spec at conversion time.
 
 - [ ] **Float gaps left after int promotion.** Each backend now passes `floats.py`; these forms do not:
   - `str(float)` and f-string floats use the native format in C++.
@@ -64,19 +64,20 @@
 
 Each form below is refused with a diagnostic, so none gives a wrong answer. They do not block exit criterion 5 (`docs/dev/c-exit-criteria.md`).
 
-- [ ] **C dicts hold `int`, `float`, `bool`, `str`, class instances, or lists of the first four.** A dict of dicts or of sets is refused (`c223`), as are `bool` keys.
+- [ ] **C refuses `bool` keys in dicts.**
 
-- [ ] **C refuses `popitem`, and `get(k)` without a default on a dict that no annotation in the program types (`c297`).**
+- [ ] **C refuses `get(k)` without a default on a dict that no annotation in the program types (`c297`).**
 
 - [ ] **C refuses a comprehension over a set whose result may depend on the set's order**: a dict comprehension; a list comprehension or `list(s)`, unless `sorted`, `sum`, `min`, `max` or `len` consumes it; float elements in the first four (`c264`); and an element that may raise, if the module has a `try` (`c263`). `any()` and `all()` over a set refuse any condition that may raise (`c258`). `sorted`, `min` and `max` of a set with `key=` are refused, because equal keys keep the set's order (`c271`, `c277`), unless the key includes the element itself, as in `key=lambda w: (len(w), w)` (`c285`).
 
 - [ ] **C refuses `--prefer container_mode=generated`.** Its templates fell behind the converter: list, dict and set programs failed to build. Support needs the templates brought level with the runtime containers, and tests that build in this mode.
 
-- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: unions other than `T | None` (`c296`); `is` between two values that may be None (`c295`), and `None in xs`; a mutable or computed default value (`c282`); `except AttributeError`; a tuple slice, `+` or variable index (`c308`, `c314`), `**kwargs` and `f(**d)` (`c450`), a list after `*` for parameters with defaults (`c449`), `**rest` in a `match` pattern (`c443`), and `tuple[int, ...]` (`c310`); a sort key that changes an object (`c272`), or a tuple key that prints (`c286`); `default=` of `min` and `max`; `del xs[i:j]`; `xs *= n`; an override that adds parameters (`c350`), two base classes (`c349`), `IntEnum` and the other enum kinds (`c407`), `sys.exit` anywhere but at the end of the module, `len(x)` and `<` of an instance; iterating a file; `t[k] /= v` (the shared validator cannot type a subscript target); a `for` loop over a concatenation or a set operator (the shared validator refuses it); `|` of dicts; `s.pop()` of a set; `reversed()` that is kept, or of a dict (`c328`); `n + (a < b)`; a `for` loop over a generator function's call; `in`, `index`, `count` and `remove` on a list of instances, which need `==`; a `for` loop over a set of tuples that reads them, unless over `sorted()`; `Callable` parameters; sets of instances and containers of NamedTuples (`c194`, `c196`).
+- [ ] **C ends a `str` at a NUL character.** `len(chr(0) + "a")` gives 1, where Python gives 2, and a literal `"\0"` has the same fault. `chr(0) == "\0"` works (`c65`). Input with a NUL stops the program (`c461`).
 
-- [ ] **C: a list literal three levels deep does not compile.** `a: list[list[list[int]]] = [[[1]]]` gives a C type error, as an inner list is pushed by value. `list[list[list[str]]]` is refused.
+- [ ] **Recursion without end overflows the C stack.** CPython raises `RecursionError`, which `except RuntimeError` catches.
+- [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: unions other than `T | None` (`c296`); `is` between two values that may be None (`c295`), and `None in xs`; a mutable or computed default value (`c282`); `except AttributeError`; a tuple slice, `+` or variable index (`c308`, `c314`), `**kwargs` and `f(**d)` (`c450`), a list after `*` for parameters with defaults (`c449`), `**rest` in a `match` pattern (`c443`), and `tuple[int, ...]` (`c310`); a sort key that changes an object (`c272`), or a tuple key that prints (`c286`); assigning to a slice (`c670`); an override that adds parameters (`c350`), two base classes (`c349`), `IntEnum` and the other enum kinds (`c407`); a file that is stored, returned or opened outside `with` (`c464`), and a file parameter that may be None (`c479`), `f.read(n)`; `t[k] /= v` (the shared validator cannot type a subscript target); a `for` loop over a concatenation or a set operator (the shared validator refuses it); `s.pop()` of a set; `reversed()` that is kept, or of a dict (`c328`); `n + (a < b)`; a `for` loop over a generator function's call; a `for` loop over a set of tuples that reads them, unless over `sorted()`; `Callable[..., R]`, a function value that is printed or used as a key, a lambda over a comprehension's variable (`c637`-`c642`), `partial`, `reduce` and `lru_cache`; containers of NamedTuples (`c194`); an `__iter__` that is a generator, a slice of an instance, and a `__hash__` that computes (`c524`).
 
-- [ ] **C refuses `==` of nested lists and of dicts, `<` of lists, and dict comprehensions with float keys** (`c156`, `c210`). Each failed to build before it was refused.
+- [ ] **C refuses `==` of containers of two types (`c605`), `<` of lists, and dict comprehensions with float keys** (`c156`).
 
 - [ ] **C reads a bare `list`, `dict` or `set` annotation as holding `int`** unless a literal value, or for a dict a store, gives the type (`c158`, `c214`). A non-int element is refused with a hint to name the element type (`c159`). Inferring the element type from appends, arguments and returns would accept more programs.
 

@@ -1,4 +1,4 @@
-"""C313: refused: a set element that holds an instance, which hashes by identity."""
+"""C313: a set element that holds an instance, which hashes by identity."""
 
 
 class A:

@@ -306,6 +306,9 @@ def main() -> None:
     cache: Cache = Cache()
     names: dict[int, list[str]] = {}
     grid: list[list[int]] = [[0], [0]]
+    nested: dict[int, dict[str, set[int]]] = {}
+    caches: list[Cache] = []
+    rows: list[dict[str, int]] = []
     total: int = 0
     for i in range(1, ITERATIONS):
         total += cache.put(i)
@@ -313,6 +316,16 @@ def main() -> None:
         grid[i % 2] = [i, grid[0][0]]
         grid.append([i])
         del grid[2]
+        nested[i % 3] = {"a": {i}}
+        nested[i % 3].setdefault("b" + str(i % 2), set()).add(i)
+        caches.append(cache)
+        fresh = Cache()
+        caches.append(fresh)
+        caches.remove(fresh)
+        caches.remove(cache)
+        rows.append({"i": i})
+        rows.remove({"i": i})
+        total += 1 if nested == {i % 3: {"a": {i}}} else 0
         if i % 100 == 0:
             names.clear()
     print(total, grid[0][0] > 0)
@@ -782,6 +795,111 @@ if __name__ == "__main__":
 """
 
 # Enum members as keys and defaults, constructors with a try, and a loop that is itself a statement of the module.
+CHANGES = """
+class Item:
+    def __init__(self, n: int) -> None:
+        self.text = "item number " + str(n)
+
+
+def step(n: int) -> int:
+    table: dict[str, Item] = {"a": Item(n), "b": Item(n + 1)}
+    table |= {"b": Item(n), "c": Item(n)}
+    both = table | {"d": Item(n)}
+    key, item = both.popitem()
+    pair = table.popitem()
+    items = [Item(n), item, pair[1], Item(n)]
+    items *= 3
+    del items[1::2]
+    del items[:2]
+    words = [key + " needs the heap", item.text]
+    words *= 2
+    del words[1:3]
+    rows = [[n], [n, n]]
+    rows *= 2
+    del rows[1:]
+    best = max([w + "!" for w in words], key=len, default="none")
+    return len(items) + len(best) + len(rows)
+
+
+def run(n: int) -> int:
+    total = 0
+    for i in range(n):
+        total += step(i) % 7
+    return total
+"""
+
+CLOSURES = """
+from typing import Callable, Optional
+
+
+class Button:
+    def __init__(self, name: str) -> None:
+        self.name = name + " that needs the heap"
+        self.count = 0
+        self.hooks: list[Callable[[int], int]] = []
+        self.last: Optional[Callable[[], str]] = None
+
+    def press(self, n: int) -> int:
+        self.count += n
+        return self.count
+
+    def arm(self) -> None:
+        def hook(n: int) -> int:
+            self.count += n
+            return len(self.hooks)
+
+        self.hooks.append(hook)
+        self.hooks.append(self.press)
+        self.hooks.append(lambda n: self.count * n)
+        self.last = lambda: self.name
+
+
+def make(start: int) -> tuple[Callable[[int], None], Callable[[], list[str]]]:
+    seen: list[str] = []
+    total = start
+
+    def put(n: int) -> None:
+        nonlocal total, seen
+        total += n
+        seen = seen + ["a text that needs the heap " + str(total)]
+
+    return put, lambda: seen
+
+
+def fail(n: int, f: Callable[[int], int]) -> int:
+    if n % 3 == 0:
+        raise ValueError("a failure that needs the heap " + str(f(n)))
+    return f(n)
+
+
+def main() -> None:
+    total: int = 0
+    table: dict[str, Callable[[int], int]] = {}
+    for i in range(1, ITERATIONS):
+        button = Button("b" + str(i % 7))
+        button.arm()
+        for h in button.hooks:
+            total += h(i % 5) % 3
+        table["k" + str(i % 3)] = button.hooks[i % 3]
+        if i % 4 == 0:
+            button.hooks.remove(button.press)
+        if button.last is not None:
+            total += len(button.last())
+        put, get = make(i)
+        put(1)
+        put(2)
+        total += len(get())
+        try:
+            total += fail(i, lambda n: n + total % 2) % 2
+        except ValueError as e:
+            total += len(str(e)) % 2
+    print(total > 0, len(table))
+
+
+if __name__ == "__main__":
+    main()
+"""
+
 MODULE = """
 import sys
 from enum import Enum, IntEnum, StrEnum
@@ -984,8 +1102,10 @@ def _peak(source: str, iterations: int, tmp_path: Path) -> int:
         MEMBERS,
         CLEANUP,
         MODULE,
+        CLOSURES,
+        CHANGES,
     ],
-    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles linked optional tuples unnamed combined hierarchy members cleanup module".split(),
+    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles linked optional tuples unnamed combined hierarchy members cleanup module closures changes".split(),
 )
 def test_memory_does_not_grow(source: str, tmp_path: Path) -> None:
     """Twenty times the iterations keeps the peak within 1.5 times; leaking 16 bytes each would not."""

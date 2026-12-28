@@ -1,4 +1,4 @@
-"""C99: f-string conversion flags are refused."""
+"""C99: f-string a conversion flag."""
 
 
 def main() -> int:

@@ -505,8 +505,7 @@ class EnhancedTypeInferenceEngine:
                 # Recursively map element type
                 element_c_type = self._map_python_to_c_type(element_type_str)
                 # Build vec type name
-                if element_c_type.startswith("vec_"):
-                    # Nested list: vec_vec_int, vec_vec_float, etc.
+                if element_c_type.startswith(("vec_", "map_", "set_")):
                     return f"vec_{element_c_type}"
                 elif element_c_type == "int":
                     return "vec_int"

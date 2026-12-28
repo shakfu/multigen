@@ -1,7 +1,4 @@
-"""C223: a dict of dicts is refused by name.
-
-It was typed as a dict of int.
-"""
+"""C223: an empty dict of dicts, once typed as a dict of int."""
 
 
 def main() -> int:

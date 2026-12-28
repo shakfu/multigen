@@ -158,6 +158,12 @@ static inline bool MGEN_STR_MAP_M(_erase)(MGEN_STR_MAP_T* map, const char* key) 
     return true;
 }
 
+/* The entry that popitem() removes. */
+static inline const MGEN_STR_MAP_ENTRY* MGEN_STR_MAP_M(_last)(const MGEN_STR_MAP_T* map) {
+    if (!map->size) MGEN_RAISE(MGEN_KEY_ERROR, "'popitem(): dictionary is empty'");
+    return map->last;
+}
+
 /* Iterates in insertion order; keeps the size because Python raises if a loop body adds a key. */
 typedef struct {
     MGEN_STR_MAP_ENTRY* ref;

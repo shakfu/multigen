@@ -70,6 +70,10 @@ long long multigen_float_to_int(double x);
  * Raises TypeError when s is not exactly one character, ValueError on invalid UTF-8.
  */
 long long multigen_ord_str(const char* s);
+/** Moves the elements of a slice to the end of an array, and returns their number. */
+long long multigen_cut(void* data, long long length, size_t width, bool has_start, long long start, bool has_stop,
+                       long long stop, long long step);
+
 // Python slice bounds over a sequence of `length`: the element count, with the first index in *first.
 // An omitted bound passes has_* false. A zero step raises ValueError.
 long long multigen_slice_adjust(long long length, bool has_start, long long start, bool has_stop, long long stop,
@@ -80,6 +84,9 @@ char* multigen_chr(long long code);
 /* A stable merge sort, as list.sort() is; with reverse, equal elements still keep their order. */
 void multigen_stable_sort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*),
                           bool reverse);
+
+/* Stop the program if two neighbours of a sorted set compare equal: their order would be that of the set. */
+void multigen_check_order(const void* base, size_t count, size_t size, int (*compare)(const void*, const void*));
 
 /* Stable sort of a list by the key in the same position of a second array. */
 void multigen_sort_by_key(void* base, size_t count, size_t size, const void* keys, size_t key_size,
@@ -357,6 +364,27 @@ char* multigen_pyformat_int(long long v, char fill, char align, int width, char 
 char* multigen_pyformat_float(double v, char fill, char align, int width, int precision, char type, char* buf,
                             size_t cap);
 char* multigen_pyformat_str(const char* s, char fill, char align, int width, int precision);
+
+/* A format specification with any fill, sign, prefix or grouping. All of its functions return new heap memory. */
+typedef struct {
+    const char* fill;    // One code point.
+    char align;          // One of "<>^=".
+    char sign;           // One of "-+ ".
+    int prefix;          // 0x, 0o or 0b.
+    char group;          // ',', '_' or 0.
+    long long width;     // -1 if absent, as precision.
+    long long precision;
+    char type;           // As above, and "FgG" for floats.
+} multigen_spec_t;
+char* multigen_spec_int(long long v, multigen_spec_t f);
+char* multigen_spec_float(double v, multigen_spec_t f);
+char* multigen_spec_str(const char* s, multigen_spec_t f);
+long long multigen_spec_size(long long size);  // A computed width or precision.
+
+/* round(x, digits), and pow(base, exponent, modulus). */
+double multigen_round_float(double x, long long digits);
+long long multigen_round_int(long long x, long long digits);
+long long multigen_pow_mod(long long base, long long exponent, long long modulus);
 
 /**
  * Python min() and max() for arrays

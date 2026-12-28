@@ -2,6 +2,8 @@
 
 import pytest
 
+from multigen.backends.c.converter import MultiGenPythonToCConverter
+from multigen.backends.errors import UnsupportedFeatureError
 from multigen.frontend.static_profile import (
     DEFAULT_PROFILE,
     PORTABLE,
@@ -101,7 +103,16 @@ class TestPermittedForms:
         assert not PORTABLE.permitted_forms
         assert not STRICT_STATIC.permitted_forms
 
-    def test_only_a_sort_key_may_be_a_lambda(self):
+    def test_a_default_factory_may_be_a_lambda(self):
+        made = "def f() -> None:\n    d: defaultdict[str, int] = defaultdict(lambda: 5)\n"
+        taking = made.replace("lambda:", "lambda x:")
+        assert StaticValidator(get_profile("c")).validate_code(made).is_valid
+        assert not StaticValidator(PORTABLE).validate_code(made).is_valid
+        assert not StaticValidator(PORTABLE).validate_code(taking).is_valid
+        with pytest.raises(UnsupportedFeatureError, match="lambda x: 5"):
+            MultiGenPythonToCConverter().convert_code("from collections import defaultdict\n\n\n" + taking)
+
+    def test_only_c_accepts_lambdas_and_nested_functions(self):
         sort = "def f(xs: list[int]) -> None:\n    xs.sort(key=lambda x: -x)\n"
         best = "def f(xs: list[int]) -> int:\n    return max(xs, key=lambda x: -x)\n"
         two = "def f(xs: list[int]) -> None:\n    xs.sort(key=lambda x, y=1: -x)\n"
@@ -116,8 +127,21 @@ class TestPermittedForms:
         value = "def f() -> int:\n    g = (1, 2)\n    return 0\n"
         assert c.validate_code(value).is_valid
         assert not StaticValidator(PORTABLE).validate_code(value).is_valid
-        assert not c.validate_code(two).is_valid
-        assert not c.validate_code(bound).is_valid
+        nested = "def f() -> int:\n    n = 0\n\n    def g() -> int:\n        nonlocal n\n        n += 1\n        return n\n\n    return g()\n"
+        for code in (two, bound, nested):
+            assert c.validate_code(code).is_valid
+            assert not StaticValidator(PORTABLE).validate_code(code).is_valid
+        with pytest.raises(UnsupportedFeatureError, match="lambda x, y=1: -x"):  # The backend refuses this one.
+            MultiGenPythonToCConverter().convert_code(two)
+
+    def test_c_accepts_only_decorators_that_the_module_defines(self):
+        code = (
+            "from typing import Callable\n\n\ndef d(f: Callable[[], int]) -> Callable[[], int]:\n    return f\n\n\n"
+            "@d\ndef g() -> int:\n    return 1\n"
+        )
+        assert StaticValidator(get_profile("c")).validate_code(code).is_valid
+        assert not StaticValidator(get_profile("c")).validate_code(code.replace("@d", "@other")).is_valid
+        assert not StaticValidator(PORTABLE).validate_code(code).is_valid
 
     def test_only_c_accepts_an_instance_field_in_a_dataclass(self):
         code = (

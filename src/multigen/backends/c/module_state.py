@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 
 from ...frontend.ast_analyzer import is_typevar_call
 from ..errors import UnsupportedFeatureError
+from .function_values import CALL, VALUE_CLASS
 from .inheritance import refusal
 from .named_expressions import always_run, assigned_names
 from .tuple_values import called
@@ -249,6 +250,8 @@ class _Order:
                     if isinstance(s, ast.FunctionDef):
                         self._methods.setdefault(s.name, []).append(s)
         self._tree = tree
+        self._made: set[str] = set()  # The classes of the function values that may exist.
+        self._run_values: set[str] = set()  # The methods that call one, in the running statement.
 
     def check(self) -> None:
         end = self._run(self._tree.body, frozenset())
@@ -270,16 +273,16 @@ class _Order:
         if isinstance(stmt, (ast.FunctionDef, ast.ClassDef)):
             for s in stmt.body if isinstance(stmt, ast.ClassDef) else []:
                 if (inner := _binding(s)) is not None:
-                    self._follow(inner[2], ready | {stmt.name}, set(), inner[2])
+                    self._reach(inner[2], ready | {stmt.name}, inner[2])
             return ready | {stmt.name}
         if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-            self._follow(ast.Name(stmt.target.id, ast.Load()), ready, set(), stmt.target)
+            self._reach(ast.Name(stmt.target.id, ast.Load()), ready, stmt.target)
         shown = [e for e in ast.iter_child_nodes(stmt) if isinstance(e, ast.expr)]
         if isinstance(stmt, ast.With):
             shown = [e for item in stmt.items for e in (item.context_expr, item.optional_vars) if e is not None]
         for expr in shown:
             if not (isinstance(stmt, ast.AnnAssign) and expr is stmt.annotation):
-                self._follow(expr, ready | assigned_names([expr]), set(), expr)
+                self._reach(expr, ready | assigned_names([expr]), expr)
         for expr in shown:
             named = [n.target for n in ast.walk(expr) if isinstance(n, ast.NamedExpr)]
             surely = {n.target.id for n in always_run(expr)}
@@ -306,6 +309,19 @@ class _Order:
             return None if end is None or last is None else end | last
         return bound
 
+    def _reach(self, node: ast.AST, ready: frozenset[str], start: ast.expr) -> None:
+        """Refuse a name that is not ready in what an expression runs, with the function values made so far."""
+        seen: set[int] = set()
+        self._run_values.clear()
+        self._follow(node, ready, seen, start)
+        size = -1
+        while size != len(seen):
+            size = len(seen)
+            for held in [self._definitions[name] for name in sorted(self._made)]:
+                for method in held.body if self._run_values and isinstance(held, ast.ClassDef) else []:
+                    if isinstance(method, ast.FunctionDef) and method.name in self._run_values:
+                        self._follow(method, ready, seen, start)
+
     def _follow(self, node: ast.AST, ready: frozenset[str], seen: set[int], start: ast.expr) -> None:
         """Refuse a name that is not ready in `node` or in anything it may call."""
         if id(node) in seen:
@@ -317,12 +333,17 @@ class _Order:
             if name not in ready:
                 raise refusal(start, f"{ast.unparse(start)} runs before the module defines '{name}'")
             held = self._definitions.get(name)
+            if name.startswith(VALUE_CLASS):
+                self._made.add(name)
             if isinstance(held, ast.FunctionDef):
                 self._follow(held, ready, seen, start)
             for method in self._methods.get("__init__", []) if isinstance(held, ast.ClassDef) else []:
                 if method in held.body:  # type: ignore[union-attr]
                     self._follow(method, ready, seen, start)
         for sub in ast.walk(node):
+            if isinstance(sub, ast.Attribute) and sub.attr.startswith(CALL):
+                self._run_values.add(sub.attr)
+                continue
             for method in self._methods.get(sub.attr, []) if isinstance(sub, ast.Attribute) else []:
                 self._follow(method, ready, seen, start)
 

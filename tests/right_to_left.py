@@ -6,7 +6,8 @@ program that depends on the order still prints the right answer.
 
 import re
 
-_CALL = re.compile(r"(?<![\w.>])([A-Za-z_]\w*)\(")
+_TEXT = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''
+_CALL = re.compile(rf"{_TEXT}|(?<![\w.>])([A-Za-z_]\w*)\(")
 _DEFINED = re.compile(r"^[A-Za-z_][\w ]*\*?\s+\**([A-Za-z_]\w*)\([^;{}]*\)\s*[;{]", re.MULTILINE)
 _NOT_CALLS = {"if", "for", "while", "switch", "return", "sizeof", "__typeof__", "assert"}
 
@@ -52,6 +53,10 @@ def right_to_left(code: str) -> str:
         nonlocal count
         out, at = [], 0
         while match := _CALL.search(text, at):
+            if match[1] is None:  # A literal, such as "P(x=".
+                out.append(text[at : match.end()])
+                at = match.end()
+                continue
             args, end = _split_arguments(text, match.end())
             out.append(text[at : match.start()])
             name = match[1]

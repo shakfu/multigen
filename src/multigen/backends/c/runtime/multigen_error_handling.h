@@ -8,6 +8,7 @@
 #ifndef MGEN_ERROR_HANDLING_H
 #define MGEN_ERROR_HANDLING_H
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,9 @@ typedef enum {
     MGEN_ERROR_NOT_IMPLEMENTED = 13, // NotImplementedError, a RuntimeError
     MGEN_ERROR_EXIT = 14,           // SystemExit, which `except Exception` does not catch
     MGEN_ERROR_ASSERTION = 15,      // AssertionError
+    MGEN_ERROR_EOF = 16,            // EOFError
+    MGEN_ERROR_NAME = 17,           // NameError
+    MGEN_ERROR_UNBOUND_LOCAL = 18,  // UnboundLocalError, a NameError
     MGEN_ERROR_USER = 100           // The program's own exception classes start here.
 } multigen_error_t;
 
@@ -140,6 +144,7 @@ typedef struct {
     int active;
     size_t temps;  // What the try block had made and owned when it began; a throw drops the rest.
     struct mgen_owner* owners;
+    size_t shown;  // How many instances repr() was in the middle of.
 } mgen_exception_context_t;
 
 // Strings and containers the running statement made and has not freed; see multigen_scope.h.
@@ -232,6 +237,12 @@ void mgen_exception_init(void);
 int mgen_try_push(void);
 
 /**
+ * Start the repr() of an instance; 0 if it is already running, as in a cycle, which Python shows as "...".
+ */
+int multigen_repr_enter(const void* object);
+void multigen_repr_leave(void);
+
+/**
  * Pop a try block from the exception stack
  */
 void mgen_try_pop(void);
@@ -245,6 +256,16 @@ void mgen_throw(multigen_error_t type, const char* message);
  * Throw an exception whose message is what str() of the Python exception returns.
  */
 void mgen_raise(multigen_error_t type, const char* message);
+
+/**
+ * Raise for a variable without a value: 0 for a local one, 1 for one of an enclosing function, 2 for the module's.
+ */
+void mgen_unbound(const char* name, int kind);
+
+static inline bool mgen_bound(bool bound, const char* name, int kind) {
+    if (!bound) mgen_unbound(name, kind);
+    return true;
+}
 
 // Names of the program's exception classes, in the order of their codes.
 extern const char* const* mgen_user_exceptions;

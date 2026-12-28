@@ -6,6 +6,7 @@
 
 #include "multigen_file_ops.h"
 #include "multigen_string_ops.h"
+#include <stdbool.h>
 #include <unistd.h>
 
 // Platform-specific includes for path operations
@@ -384,13 +385,60 @@ multigen_error_t multigen_with_file(const char* filename, const char* mode,
     return (result != MGEN_OK) ? result : close_result;
 }
 
-static void raise_io_error(void) {
+// Raise the OSError of errno, with Python's text; name is the file's, or NULL.
+static void raise_io_error(const char* name) {
     int err = errno ? errno : EIO;
-    mgen_throw(multigen_errno_to_error(err), strerror(err));
+    multigen_sb_t sb = {0};
+    char number[32];
+    snprintf(number, sizeof number, "[Errno %d] ", err);
+    multigen_sb_puts(&sb, number);
+    multigen_sb_puts(&sb, strerror(err));
+    if (name) {
+        multigen_sb_puts(&sb, ": ");
+        multigen_sb_str_repr(&sb, name);
+    }
+    char* text = multigen_sb_finish(&sb);
+    mgen_temps_add(text, NULL);
+    mgen_raise(multigen_errno_to_error(err), text);
+}
+
+FILE* multigen_file_open(const char* name, const char* mode) {
+    FILE* f = fopen(name, mode);
+    struct stat st;
+    // fopen reads a directory without an error; Python's open() refuses it.
+    if (f && fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) {
+        fclose(f);
+        f = NULL;
+        errno = EISDIR;
+    }
+    if (!f) raise_io_error(name);
+    return f;
+}
+
+// Stop where a str cannot hold the text: C ends it at a NUL, and Python raises for bytes that are not UTF-8.
+static void check_text(const char* text, size_t size) {
+    const unsigned char* p = (const unsigned char*)text;
+    const unsigned char* end = p + size;
+    while (p < end) {
+        if (*p == 0) mgen_unsupported("the input has a NUL character, which a str cannot hold here");
+        if (*p < 0x80) {
+            p++;
+            continue;
+        }
+        int n = *p >= 0xC2 && *p <= 0xDF ? 2 : (*p >> 4) == 0xE ? 3 : *p >= 0xF0 && *p <= 0xF4 ? 4 : 0;
+        bool valid = n != 0 && end - p >= n;
+        for (int i = 1; valid && i < n; i++) valid = (p[i] & 0xC0) == 0x80;
+        if (valid && n > 2) {  // Not an overlong form, a surrogate or a value above 0x10FFFF.
+            valid = !((*p == 0xE0 && p[1] < 0xA0) || (*p == 0xED && p[1] > 0x9F) || (*p == 0xF0 && p[1] < 0x90) ||
+                      (*p == 0xF4 && p[1] > 0x8F));
+        }
+        if (!valid) mgen_unsupported("the input is not valid UTF-8");
+        p += n;
+    }
 }
 
 long long multigen_file_write(FILE* f, const char* s) {
-    if (fputs(s, f) == EOF) raise_io_error();
+    if (fputs(s, f) == EOF) raise_io_error(NULL);
     long long count = 0;
     for (const char* p = s; *p; p++) {
         if (((unsigned char)*p & 0xC0) != 0x80) count++;
@@ -404,9 +452,10 @@ static char* read_text(FILE* f, int one_line) {
     char* buf = malloc(cap);
     if (!buf) mgen_throw(MGEN_ERROR_MEMORY, "Failed to allocate read buffer");
     int c;
-    while ((c = getc(f)) != EOF) {
-        if (c == '\r') {
-            int next = getc(f);
+    bool plain = true;
+    while ((c = getc_unlocked(f)) != EOF) {
+        if (c == '\r' && f != stdin) {
+            int next = getc_unlocked(f);
             if (next != '\n' && next != EOF) ungetc(next, f);
             c = '\n';
         }
@@ -418,13 +467,15 @@ static char* read_text(FILE* f, int one_line) {
             }
             buf = grown;
         }
+        plain &= c > 0 && c < 0x80;
         buf[n++] = (char)c;
         if (one_line && c == '\n') break;
     }
     if (ferror(f)) {
         free(buf);
-        raise_io_error();
+        raise_io_error(NULL);
     }
+    if (!plain) check_text(buf, n);
     buf[n] = '\0';
     return buf;
 }
@@ -439,5 +490,27 @@ char* multigen_file_readline(FILE* f) {
 
 void multigen_file_close(FILE* f) {
     // Python reports a failed final flush from close().
-    if (fclose(f) != 0) raise_io_error();
+    if (fclose(f) != 0) raise_io_error(NULL);
+}
+
+char* multigen_input(const char* prompt) {
+    fputs(prompt, stdout);
+    fflush(stdout);
+    char* line = read_text(stdin, 1);
+    size_t size = strlen(line);
+    if (size == 0) {
+        free(line);
+        mgen_raise(MGEN_ERROR_EOF, "EOF when reading a line");
+    }
+    if (line[size - 1] == '\n') line[size - 1] = '\0';
+    return line;
+}
+
+int mgen_argument_count = 0;
+char** mgen_argument_values = NULL;
+
+void multigen_set_arguments(int count, char** values) {
+    for (int i = 0; i < count; i++) check_text(values[i], strlen(values[i]));
+    mgen_argument_count = count;
+    mgen_argument_values = values;
 }

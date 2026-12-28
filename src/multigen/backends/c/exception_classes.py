@@ -24,6 +24,12 @@ BUILTIN = frozenset(
         "IndexError",
         "KeyError",
         "ZeroDivisionError",
+        "EOFError",
+        "NameError",
+        "UnboundLocalError",
+        "OSError",
+        "FileNotFoundError",
+        "PermissionError",
     }
 )
 EXIT = "SystemExit"

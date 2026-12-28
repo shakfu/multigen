@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import re
 from collections.abc import Iterator, Sequence
 
 from ..errors import SourceLocation, UnsupportedFeatureError
@@ -21,6 +22,10 @@ CLASS_NAME = "mgen_class_name"
 TEXT = "mgen_text_"
 # Bases that add nothing to a translated class.
 NEUTRAL_BASES = frozenset({"ABC", "abc.ABC", "object"})
+
+
+_ARITHMETIC = "add|sub|mul|matmul|truediv|floordiv|mod|pow|lshift|rshift|and|or|xor"
+_TAKES_OTHER = re.compile(rf"__(?:[ri]?(?:{_ARITHMETIC})|eq|ne|lt|le|gt|ge)__")
 
 
 def refusal(node: ast.AST, text: str) -> UnsupportedFeatureError:
@@ -145,8 +150,8 @@ class Hierarchy:
             for method in self.methods(name).values():
                 self._check_constructor(name, method)
                 method.decorator_list = [d for d in method.decorator_list if not _is_abstract(method)]
-                if method.name == "__eq__":
-                    self._plain_equality(name, method)
+                if _TAKES_OTHER.fullmatch(method.name) and len(method.args.args) == 2:
+                    self._without_not_implemented(name, method)
                 _Supers(self, name, method).visit(method)
                 for node_left in ast.walk(method):
                     if getattr(node_left, "is_super", False):
@@ -158,24 +163,35 @@ class Hierarchy:
             _ClassNames().visit(tree)
         for name in self.classes:
             _FieldOrder(self, name).check()
+            _FieldOrder(self, name).check_after_fields()
 
-    def _plain_equality(self, name: str, method: ast.FunctionDef) -> None:
-        """Declare `other: object` as an instance of the hierarchy, and return False for NotImplemented."""
-        for arg in method.args.args[1:]:
-            if arg.annotation is not None and ast.unparse(arg.annotation) == "object":
-                arg.annotation = ast.copy_location(ast.Name(self.line(name)[-1], ast.Load()), arg)
+    def _without_not_implemented(self, name: str, method: ast.FunctionDef) -> None:
+        """Declare `other: object` as an instance, and replace `return NotImplemented` for an operand of another class."""
+        equality = method.name in ("__eq__", "__ne__")
+        given = method.args.args[1]
+        other = given.arg
+        if given.annotation is not None and ast.unparse(given.annotation) == "object":
+            given.annotation = ast.copy_location(ast.Name(self.line(name)[-1] if equality else name, ast.Load()), given)
         # Python then asks the other operand, which gives False if only instances of this class can be equal.
-        first = next((s for s in method.body if not _is_docstring(s)), None)
-        other = method.args.args[-1].arg
-        if (
-            isinstance(first, ast.If)
-            and ast.unparse(first.test) == f"not isinstance({other}, {name})"
-            and ast.unparse(first.body[0]) == "return NotImplemented"
-        ):
-            first.body = [ast.copy_location(ast.Return(ast.copy_location(ast.Constant(False), first)), first)]
+        # For the other operators the declared type leaves no way to get there.
+        only = equality or (given.annotation is not None and ast.unparse(given.annotation) == name)
+        body = [s for s in method.body if not _is_docstring(s)]
+        first = body[0] if only and body else None
+        negated = isinstance(first, ast.If) and ast.unparse(first.test) == f"not isinstance({other}, {name})"
+        if isinstance(first, ast.If) and (negated or ast.unparse(first.test) == f"isinstance({other}, {name})"):
+            rest = first.orelse or body[1:]
+            other_way = first.body if negated else rest
+            if [ast.unparse(s) for s in other_way[:1]] == ["return NotImplemented"]:
+                if equality:
+                    other_way[0].value = ast.copy_location(ast.Constant(False), other_way[0])  # type: ignore[attr-defined]
+                else:
+                    method.body = [*first.orelse, *body[1:]] if negated else first.body
         for node in ast.walk(method):
             if isinstance(node, ast.Name) and node.id == "NotImplemented":
-                raise refusal(node, f"NotImplemented is only supported after `if not isinstance({other}, {name}):`")
+                shown = "" if equality else f", with '{other}' declared as '{name}'"
+                raise refusal(
+                    node, f"NotImplemented is only supported after `if not isinstance({other}, {name}):`{shown}"
+                )
 
     def _check_constructor(self, name: str, method: ast.FunctionDef) -> None:
         """Refuse an __init__ that leaves out its base's: the base's fields would not exist."""
@@ -229,6 +245,17 @@ def private_names(tree: ast.Module) -> None:
         _PrivateNames(name).visit(classes[name])
 
 
+def is_set_later(value: ast.expr | None) -> bool:
+    """Report whether a dataclass field has init=False and no default."""
+    given = (
+        {(k.arg or "").removeprefix("__mgen_kw_"): k.value for k in value.keywords}
+        if isinstance(value, ast.Call)
+        else {}
+    )
+    kept = given.get("init")
+    return isinstance(kept, ast.Constant) and not kept.value and not {"default", "default_factory"} & given.keys()
+
+
 class _FieldOrder:
     """Follows the construction of an instance of one class, to find a field that is read before it is set."""
 
@@ -251,8 +278,29 @@ class _FieldOrder:
         if owner := self._hierarchy.owner(self._name, "__init__"):
             self._run(owner, "__init__")
 
+    def check_after_fields(self) -> None:
+        """Raise if __post_init__ of a dataclass leaves out a field with init=False, or reads one before it sets it."""
+        late = {
+            s.target.id: s
+            for c in self._hierarchy.line(self._name)
+            for s in self._hierarchy.classes[c].body
+            if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name) and is_set_later(s.value)
+        }
+        if not late:
+            return
+        self._fields = set(late)
+        if owner := self._hierarchy.owner(self._name, "__post_init__"):
+            self._run(owner, "__post_init__")
+        stores = self._hierarchy.methods(owner)["__post_init__"].body if owner else []
+        sure = {ast.unparse(t) for s in stores for t in (s.targets if isinstance(s, ast.Assign) else [])}
+        for name, stmt in late.items():
+            if f"self.{name}" not in sure:
+                raise refusal(
+                    stmt, f"'{name}' has init=False and no default: set it in __post_init__ of '{self._name}'"
+                )
+
     def _run(self, owner: str, method: str) -> None:
-        if method in self._running and method != "__init__":
+        if method in self._running and method not in ("__init__", "__post_init__"):
             return
         self._running.append(method)
         for stmt in self._hierarchy.methods(owner)[method].body:

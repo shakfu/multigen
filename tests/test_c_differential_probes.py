@@ -31,8 +31,6 @@ REFUSED: dict[str, str] = {
     "c94_typevar": "TypeVar 'T' is not supported",
     "c95_typevar_annotated": "TypeVar 'T' is not supported",
     "c97_with_without_as": "Context manager requires 'as' variable binding",
-    "c98_with_two_managers": "Multiple context managers in single 'with' not supported",
-    "c99_fstring_conversion_flag": "F-string conversion flags (!r, !s, !a) are not yet supported",
     "c116_int_as_float_list_arg": "1 is an int where a float is declared",
     "c117_int_as_float_list_return": "1 is an int where a float is declared",
     "c118_int_as_float_nested_arg": "2 is an int where a float is declared",
@@ -83,10 +81,8 @@ REFUSED: dict[str, str] = {
     "c272_sort_key_changes_list": "so it cannot be a sort key",
     "c194_list_of_namedtuples": "containers of NamedTuples are not supported",
     "c195_print_list_of_instances": "which Python prints by address",
-    "c196_set_of_instances": "only list[P], dict[int, P] and dict[str, P]",
     "c208_delete_name": "del takes a list or dict element",
     "c209_exception_object": "a caught exception can only be read as text",
-    "c210_compare_nested_lists": "compares containers, which is not supported",
     "c07_with_non_open_manager": "with is only supported for open()",
     "c09_min_mixed_int_float": "min(1, 2.5) is not supported",
     "c13_field_assigned_two_types": "Field 'v' of 'P' is assigned both",
@@ -94,15 +90,32 @@ REFUSED: dict[str, str] = {
     "c41_int_literal_beyond_64_bits": "Integer literal 18446744073709551616 needs more than 64 bits",
     "h02_reannotate_other_type": "'x' is annotated as both float and int",
     "s06_bind_python_type_name": "Binding the name 'int' is not supported",
-    "s08_unhandled_builtin": "Built-in divmod() is not supported",
-    "c223_dict_of_dicts": "dict[str, dict[str, int]] is not supported",
+    "s08_unhandled_builtin": "Built-in ascii() is not supported",
+    "c604_literal_of_another_kind": "{} is a dict where a list[int] is declared",
+    "c605_compare_dicts_of_two_types": "compares containers, which is not supported",
+    "c636_prints_function": "print() of f is not supported",
+    "c637_callable_without_types": "write the types of the parameters and the result",
+    "c638_closure_over_comprehension": "reads 'i', which a comprehension binds",
+    "c639_nested_function_bound_twice": "the nested function 'f' is bound more than once",
+    "c640_lambda_arity": "does not take the arguments of Callable[[int], int]",
+    "c641_keyword_to_function_value": "a call of a function value takes plain arguments",
+    "c642_set_of_functions": "cannot be a key",
+    "c643_unknown_decorator": "@functools.lru_cache(maxsize=None) on 'fib' is not supported",
+    "c647_hidden_by_comprehension": "which a comprehension around the call hides",
+    "c648_named_before_nested_call": "the function reads a name that `:=` binds here",
+    "c667_merge_dicts_of_two_types": "`|` takes dicts of one type",
+    "c668_default_in_lambda": "bind the values to variables first",
+    "c669_popitem_of_result": "bind g() to a variable first",
+    "c670_store_to_slice": "Assigning to the slice xs[1:3] is not supported",
+    "c671_default_of_another_type": "max(xs, default=0) may yield double or int",
+    "c658_missing_global": "declare `global count`",
+    "c659_never_bound": "'total' has no value here",
     "c225_in_list_of_other_type": "'a' is a str where an int is declared",
     "c308_tuple_index_not_constant": "the index of a tuple must be a constant in range",
     "c309_tuple_wrong_length": "t has 2 elements, not 3",
     "c310_tuple_any_length": "a tuple has a fixed number of elements",
     "c311_tuple_changes_type": "'a' is a str where an int is declared",
     "c312_tuple_of_list_as_key": "tuple[int, list[int]] as a dict key or set element",
-    "c313_tuple_of_instance_as_key": "tuple[A, int] as a dict key or set element",
     "c314_tuple_plus_tuple": "cannot determine the type of (1, 2) + (3",
     "c319_keep_dict_view": "use list(ages.keys())",
     "c320_compare_dict_view": "use list(ages.keys())",
@@ -114,7 +127,7 @@ REFUSED: dict[str, str] = {
     "c351_list_of_subclass_as_list_of_base": "bs is a list[B] where a list[A] is declared",
     "c352_field_read_before_set": "is read before __init__ of 'B' sets it",
     "c353_field_of_a_subclass": "test isinstance(x, B) first",
-    "c354_truth_of_a_subclass": "calls __bool__()",
+    "c354_truth_of_a_subclass": "'B' defines __bool__(), but its base 'A' does not",
     "c355_dataclass_eq_with_subclasses": "== of a dataclass that has subclasses",
     "c356_abstract_instance": "A() raises TypeError: f is abstract",
     "c357_missing_super_init": "does not call super().__init__()",
@@ -132,7 +145,49 @@ REFUSED: dict[str, str] = {
     "c448_star_parameter_printed": "use list(xs)",
     "c449_star_over_defaults": "none of them may have a default",
     "c450_double_star": "`**` in a call is not supported",
+    "c463_lines_left_unread": "use sys.stdin.readlines()",
+    "c464_file_as_value": "the file 'f' is only supported in a loop",
+    "c465_loop_over_written_file": "'f' is opened for writing, so it cannot be read",
+    "c466_assign_arguments": "sys.argv cannot be given another value here",
+    "c467_read_printed_file": "print(file=f): the file is opened for reading",
+    "c474_file_read_after_call": "may leave lines that 'f' reads later: use f.readlines()",
+    "c475_write_to_read_file": "w writes 'f', and 'f' is opened for reading",
+    "c476_file_as_iterable": "annotate 'xs' of w as TextIO, or give it f.readlines()",
+    "c477_str_as_file": "'abc' is not an open file where one is declared",
+    "c478_file_read_and_written": "g both reads and writes the file 'f'",
+    "c479_file_or_none": "a file can only be a parameter annotated TextIO or IO[str], and cannot be None",
+    "c480_file_after_with": "f is not an open file where one is declared",
+    "c482_lines_left_by_earlier_call": "use sys.stdin.readlines()",
+    "c483_default_stream_twice": "may leave lines that 'f' reads later",
+    "c485_file_as_str_of_method": "'f' is a file where another type is declared",
+    "c489_percent_tuple_name": "`%` with the tuple t: write its elements, or use an f-string",
+    "c490_percent_count": "it gives 2 value(s); the text takes 1",
+    "c491_computed_template": "Unsupported string method: format",
+    "c492_list_with_width": "a format needs a str, int, float or bool, not list[int]",
+    "c493_float_as_hex": "Unknown format code 'x' for object of type 'float'",
+    "c494_format_reorders_calls": "bind show('a') to a name first, as the text reorders it",
+    "c481_file_name_reused": "the file 'f' cannot be given another value",
     "c416_exit_with_list": "use an int, bool, str or None",
+    "c522_key_without_hash": "it defines __eq__() and no __hash__()",
+    "c523_key_field_changes": "'A' is a key, and its hash reads x",
+    "c524_computed_hash": "its __hash__() must be `return hash(self.x)`",
+    "c525_key_with_list_field": "its xs is a list[int]",
+    "c526_reflected_in_subclass": "a subclass has its own __radd__()",
+    "c527_order_with_effects": "has effects, and is called implicitly",
+    "c528_defines_del": "defines __del__(), which is not supported",
+    "c529_defines_ne": "defines __ne__(), which is not supported",
+    "c530_operator_missing": "'V' defines no __add__()",
+    "c531_iterates_by_getitem": "has no `def __iter__` that is `return iter(xs)`",
+    "c532_int_of_instance": "its class does not define __int__()",
+    "c533_instance_as_index": "c is a 'C' where an int is needed",
+    "c534_sets_frozen_field": "'P' is frozen, so Python raises FrozenInstanceError",
+    "c535_object_parameter": "the type 'object' is only supported for the operand of __eq__()",
+    "c574_factory_reads_local": "the factory reads the local variable 'n'",
+    "c575_deque_changed_in_comprehension": "may change the deque it runs over: use a loop",
+    "c576_untyped_defaultdict": "annotate d as defaultdict[K, V] with its types",
+    "c577_dict_where_defaultdict": "is not a defaultdict[str, int] where one is declared",
+    "c578_ordered_dict": "from collections import OrderedDict is not supported",
+    "c579_factory_with_maxlen": "fill it, or give it a maxlen, in __post_init__()",
 }
 
 # Programs whose last print needs what C does not reproduce: an int beyond 64 bits, a complex
@@ -156,8 +211,26 @@ STOPS: dict[str, str] = {
     "c212_stop_exception_text": "may differ from CPython's",
     "c213_stop_dict_changed_same_size": "a dict's keys changed during iteration",
     "c52_stop_math_floor_beyond_64_bits": "int result of a float conversion needs more than 64 bits",
+    "c461_stop_nul_in_input": "multigen: the input has a NUL character",
+    "c536_stop_unordered_set": "multigen: sorted() of a set: __lt__() leaves two elements unordered",
+    "c495_stop_negative_width": "multigen: a computed width or precision is negative or too large",
+    "c580_stop_deque_remove_text": "which may differ from CPython's: the element is not in deque",
     "c55_stop_float_sum_empty": "multigen: sum() of an empty list[float] is the int 0",
 }
+
+# What a probe reads from stdin (nothing otherwise), its arguments, and the probes whose stderr must match too.
+STDIN: dict[str, str] = {
+    "c451_stdin": "head\r\na b c\nskip\nd e\nstop\nq1\nq2\n\nq4",
+    "c452_stdin_in_functions": "10\n11\nx\n\ny z\n",
+    "c453_input": "Ann Lee\n 7 \n1\nx\n\n4",
+    "c456_streams_in_module": "1 2\n3\n\n4 5 6\n",
+    "c461_stop_nul_in_input": "a\0b\n",
+    "c468_file_parameters": "q w e\nr t\n",
+    "c471_file_parameter_names": "in\r\nput",
+    "c473_comprehension_over_stdin": "1\n2\n",
+}
+ARGUMENTS = {"c454_arguments": ["alpha", "12", "héllo"], "c455_main_takes_arguments": ["p", "q"]}
+SAME_STDERR = {"c454_arguments", "c456_streams_in_module", "c457_file_lines", "c471_file_parameter_names"}
 
 # examples/demo_c.py shows users what works today, so it must keep building and matching CPython.
 DEMO = Path(__file__).parent.parent / "examples" / "demo_c.py"
@@ -193,7 +266,10 @@ def _check_probe(
     py_dir, c_dir = tmp_path / "py", tmp_path / "c"
     py_dir.mkdir()
     c_dir.mkdir()
-    expected = subprocess.run([sys.executable, str(program)], capture_output=True, text=True, timeout=30, cwd=py_dir)
+    given, arguments = STDIN.get(program.stem, ""), ARGUMENTS.get(program.stem, [])
+    expected = subprocess.run(
+        [sys.executable, str(program), *arguments], input=given, capture_output=True, text=True, timeout=30, cwd=py_dir
+    )
 
     config = PipelineConfig(target_language="c", build_mode=BuildMode.DIRECT, compiler_flags=compiler_flags)
     result = MultiGenPipeline(config=config).convert(program, output_path=tmp_path)
@@ -204,7 +280,15 @@ def _check_probe(
     # C1 hangs, so the timeout is short and expiry is a failure. Sanitized builds run several times slower.
     timeout = 30 if compiler_flags else 5
     try:
-        proc = subprocess.run([str(executable)], capture_output=True, text=True, timeout=timeout, cwd=c_dir, env=env)
+        proc = subprocess.run(
+            [str(executable), *arguments],
+            input=given,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=c_dir,
+            env=env,
+        )
     except subprocess.TimeoutExpired:
         pytest.fail("executable timed out")
     if program.stem in STOPS:
@@ -215,6 +299,8 @@ def _check_probe(
         assert STOPS[program.stem] in proc.stderr, proc.stderr
         return proc
     assert proc.stdout == expected.stdout, proc.stderr
+    if program.stem in SAME_STDERR:
+        assert proc.stderr == expected.stderr
     # An uncaught exception ends C with another status than CPython's 1.
     assert proc.returncode == expected.returncode or (expected.returncode == 1 and proc.returncode), proc.stderr
     return proc
@@ -227,8 +313,28 @@ def test_c_probe_matches_cpython(program: Path, tmp_path: Path) -> None:
     _check_probe(program, tmp_path)
 
 
+@pytest.mark.slow
+def test_c_stops_at_input_that_is_not_utf8(tmp_path: Path) -> None:
+    """CPython raises UnicodeDecodeError; a C str must not hold such bytes."""
+    from test_compilation import toolchain_available
+
+    if not toolchain_available("c"):
+        pytest.skip("gcc not installed")
+    source = tmp_path / "read.py"
+    source.write_text("import sys\n\nprint(sys.stdin.read())\n")
+    config = PipelineConfig(target_language="c", build_mode=BuildMode.DIRECT)
+    result = MultiGenPipeline(config=config).convert(source, output_path=tmp_path)
+    assert result.success, result.errors
+    for text in (b"\xff", b"\xc3", b"\xc0\x80", b"\xed\xa0\x80", b"\xf5\x80\x80\x80"):
+        proc = subprocess.run([str(result.executable_path)], input=text, capture_output=True, timeout=30)
+        assert (proc.returncode, proc.stderr) == (1, b"multigen: the input is not valid UTF-8\n"), text
+    proc = subprocess.run([str(result.executable_path)], input="\u00e9\ud7ff\U0010ffff".encode(), capture_output=True)
+    assert proc.stdout == "\u00e9\ud7ff\U0010ffff\n".encode()
+
+
 # Programs that depend on evaluation order. MULTIGEN_RIGHT_TO_LEFT=1 checks every probe instead.
 ORDERED = {
+    "c506_operators_with_effects",
     "c102_mutated_params",
     "c198_string_temporaries_in_order",
     "c199_evaluation_order",

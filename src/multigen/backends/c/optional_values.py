@@ -608,6 +608,8 @@ class OptionalValues:
         """Return the statement with the expressions of its first line rewritten; a body follows on its own turn."""
         if getattr(stmt, "rewritten", False):
             return stmt
+        if (called_store := self._converter._class_operators.statement(stmt)) is not None:
+            return self.statement(called_store)
         new: Any = copy.copy(stmt)
         new.rewritten = True
         if isinstance(stmt, (ast.If, ast.While, ast.Assert)):
@@ -704,7 +706,11 @@ class OptionalValues:
         if not self.is_optional(slot):
             new.target = self._target(stmt.target)  # type: ignore[assignment]
             if isinstance(stmt.op, ast.Add) and "_" in slot:
-                new.value = self._iterable(stmt.value)
+                new.value = (
+                    self.fit(stmt.value, slot) if self._takes_type(stmt.value, slot) else self._iterable(stmt.value)
+                )
+            elif isinstance(stmt.op, ast.BitOr) and slot.startswith("map_"):
+                new.value = self.fit(stmt.value, slot)
             else:
                 new.value = self._operand(stmt.value, self._operator_text(stmt.op, slot, "NoneType", "="))
             return new
@@ -727,6 +733,10 @@ class OptionalValues:
         made = self._fitted(expr, slot)
         if slot and self._converter._valued:
             self._keeps_kind(expr, made, slot)
+        return self._as_base(made, slot)
+
+    def _as_base(self, made: ast.expr, slot: str) -> ast.expr:
+        """Cast an instance of a subclass to the class of a slot."""
         hierarchy = self._converter._hierarchy
         if slot.endswith("*") and hierarchy.related(slot[:-1]) and hierarchy.extends(self._type(made)[:-1], slot[:-1]):
             return cast(UP, slot[:-1], made)
@@ -745,10 +755,14 @@ class OptionalValues:
             return self._wrap(self.expression(expr), slot)
         if isinstance(expr, ast.Tuple) and self.is_tuple(slot):
             return self._build(expr, slot)
+        from .converter import _empty_call
+
         new: Any = copy.copy(expr)
         element, key = self._element(slot), self._key(slot)
-        if element and isinstance(expr, (ast.List, ast.Set, ast.Dict)):
+        if element and (isinstance(expr, (ast.List, ast.Set, ast.Dict)) or _empty_call(expr)):
             new.c_type = slot
+        if element and _empty_call(expr):
+            return new  # type: ignore[no-any-return]
         if element and isinstance(expr, (ast.List, ast.Set)):
             new.elts = [self.fit(item, element) for item in expr.elts]
             return new  # type: ignore[no-any-return]
@@ -762,6 +776,20 @@ class OptionalValues:
             return self._conditional(expr, slot)
         made = self.expression(expr)
         return made if self.is_member(self._type(made)) else self._value(made, None)
+
+    def _takes_type(self, expr: ast.expr, slot: str) -> bool:
+        """Report whether a literal takes its type from the container it is compared with, sought in or added to."""
+        from .converter import _empty_kind, _literal_kind
+
+        kind = _literal_kind(expr)
+        return kind != "" and slot.startswith(kind) and (self._nests(slot) or _empty_kind(expr) != "")
+
+    @staticmethod
+    def _nests(container: str) -> bool:
+        """Report whether a container holds containers, whose empty literals take their type from it."""
+        from .converter import _row_type
+
+        return _row_type(container) is not None
 
     def _element(self, container: str) -> str:
         from .converter import _ELEMENT_OF_CONTAINER, _entry_types
@@ -781,7 +809,7 @@ class OptionalValues:
         key = self._key(container)
         return (
             self.fit(expr, key)
-            if (self.is_tuple(key) or self.is_member(key)) and not container.startswith("vec_")
+            if self._converter._is_instance(key) and not container.startswith("vec_")
             else self.plain(expr)
         )
 
@@ -858,6 +886,8 @@ class OptionalValues:
 
     def expression(self, expr: ast.expr) -> ast.expr:
         """Rewrite an expression; the result may still be optional."""
+        if (method_call := self._converter._class_operators.call(expr)) is not None:
+            return self.expression(method_call)
         if isinstance(expr, ast.Name):
             if not (getattr(expr, "known", False) and self.is_optional(self._type(expr))):
                 return expr
@@ -1026,7 +1056,9 @@ class OptionalValues:
         return read
 
     def _items(self, expr: ast.expr) -> ast.expr:
-        """Return a list of a tuple's elements, for a loop or a reduction over it; any other value as it is."""
+        """Return what a loop or reduction over a tuple or class instance runs over; any other value as it is."""
+        if (source := self._converter._class_operators.items(expr)) is not None:
+            return self._items(self.expression(source))
         slot = self._type(expr)
         if not self.is_tuple(slot):
             return expr
@@ -1044,7 +1076,9 @@ class OptionalValues:
         pair = ast.Tuple([ast.Name(key, ast.Load()), ast.Name(value, ast.Load())], ast.Load())
         target = ast.Tuple([ast.Name(key, ast.Store()), ast.Name(value, ast.Store())], ast.Store())
         made = ast.ListComp(pair, [ast.comprehension(target, expr, [], 0)])
-        return self.expression(ast.fix_missing_locations(ast.copy_location(made, expr)))
+        rewritten = self.expression(ast.fix_missing_locations(ast.copy_location(made, expr)))
+        setattr(rewritten, "distinct", True)  # noqa: B010
+        return rewritten
 
     def _compare_tuples(self, expr: ast.Compare, left: ast.expr, right: ast.expr) -> ast.expr:
         slot, op = self._type(left), expr.ops[0]
@@ -1089,7 +1123,10 @@ class OptionalValues:
         element = self._key(held)
         if not (self.is_tuple(element) or self.is_member(element)) or any(k.arg == "key" for k in call.keywords):
             return
-        item = ast.Name("__mgen_item", ast.Load())
+        item: ast.expr = ast.Name("__mgen_item", ast.Load())
+        if getattr(call.args[0] if call.args else None, "distinct", False) and "_" in self.fields(element)[1]:
+            # Python never compares the values of d.items(): no two keys are equal.
+            item = ast.Subscript(item, ast.Constant(0), ast.Load())
         source = ast.comprehension(ast.Name("__mgen_item", ast.Store()), ast.Name("__mgen_unsorted", ast.Load()), [], 0)
         keys = ast.fix_missing_locations(ast.copy_location(ast.ListComp(item, [source]), call))
         setattr(call, "shown", copy.copy(call))  # noqa: B010
@@ -1125,7 +1162,14 @@ class OptionalValues:
         return self._type_error(f"unsupported operand type(s) for {symbol}: '{first}' and '{second}'", exact)
 
     def _binary(self, expr: ast.BinOp, suffix: str = "") -> ast.expr:
-        left, right = self.expression(expr.left), self.expression(expr.right)
+        shown = (ast.Dict, ast.DictComp)
+        if isinstance(expr.op, ast.BitOr) and isinstance(expr.left, shown) != isinstance(expr.right, shown):
+            # A dict display takes its type from the other side.
+            typed = expr.right if isinstance(expr.left, shown) else expr.left
+            slot = self._type(self.expression(typed))
+            left, right = self.fit(expr.left, slot), self.fit(expr.right, slot)
+        else:
+            left, right = self.expression(expr.left), self.expression(expr.right)
         if self._converter._hierarchy.base and isinstance(expr.op, ast.Add):
             literal = (ast.List, ast.ListComp)
             if isinstance(right, literal) and self._converter._hierarchy.related(self._element(self._type(left))[:-1]):
@@ -1169,6 +1213,8 @@ class OptionalValues:
             right = self.fit(raw[1], self._list_of(self._type(left)))
         elif isinstance(raw[1], ast.List) and self.is_tuple(self._element(self._type(left))):
             right = self.fit(raw[1], self._type(left))
+        elif self._nests(self._type(left)) and self._takes_type(raw[1], self._type(left)):
+            right = self.fit(raw[1], self._type(left))
         else:
             right = self.expression(raw[1])
             if isinstance(op, (ast.In, ast.NotIn)):
@@ -1177,6 +1223,9 @@ class OptionalValues:
             wanted = self._type(right)
             wanted = self._key(wanted) if isinstance(op, (ast.In, ast.NotIn)) else wanted
             left = self.fit(raw[0], wanted) if self.is_tuple(wanted) else self.expression(raw[0])
+        if self._nests(slot := self._type(right)):
+            slot = self._key(slot) if isinstance(op, (ast.In, ast.NotIn)) else slot
+            left = self.fit(raw[0], slot) if self._takes_type(raw[0], slot) else left
         if not isinstance(op, (ast.In, ast.NotIn)) and any(self.is_tuple(self._type(side)) for side in (left, right)):
             return self._compare_tuples(expr, left, right)
         if self._converter._valued and any(
@@ -1188,7 +1237,7 @@ class OptionalValues:
         if isinstance(op, (ast.In, ast.NotIn)):
             if self.is_optional(self._element(self._type(right))) and self._type(right).startswith("vec_"):
                 raise UnsupportedFeatureError(f"{ast.unparse(expr)}: a search of a list that may hold None")
-            new.left = self._value(left, None)
+            new.left = self._as_base(self._value(left, None), self._key(self._type(right)))
             new.comparators = [
                 self._value(right, self._type_error("argument of type 'NoneType' is not iterable", False))
             ]
@@ -1227,9 +1276,19 @@ class OptionalValues:
         new.body, new.orelse = self.expression(expr.body), self.expression(expr.orelse)
         return self._same_slot(new)
 
+    def _empties_typed(self, values: list[ast.expr]) -> list[ast.expr]:
+        """Give each empty container the type of the other values, one of which an expression results in."""
+        from .converter import _empty_kind
+
+        kinds = [_empty_kind(value) for value in values]
+        types = {self._type(value) for value, kind in zip(values, kinds) if not kind}
+        if not any(kinds) or len(types) != 1 or not all(map((slot := types.pop()).startswith, kinds)):
+            return values
+        return [self.fit(value, slot) if kind else value for value, kind in zip(values, kinds)]
+
     def _same_slot(self, new: ast.IfExp) -> ast.expr:
         """Give both branches one type: optional if either may be None."""
-        branches = [new.body, new.orelse]
+        branches = new.body, new.orelse = self._empties_typed([new.body, new.orelse])
         types = [self._type(branch) for branch in branches]
         if any(map(self.is_member, types)) and types[0] != types[1] and not any(map(is_none, branches)):
             raise UnsupportedFeatureError(
@@ -1264,7 +1323,7 @@ class OptionalValues:
         return new
 
     def _bool_op(self, expr: ast.BoolOp) -> ast.expr:
-        values = [self.expression(value) for value in expr.values]
+        values = self._empties_typed([self.expression(value) for value in expr.values])
         if not any(is_none(v) or self.is_optional(t := self._type(v)) or self.is_member(t) for v in values):
             new = copy.copy(expr)
             new.values = values
@@ -1635,7 +1694,9 @@ class OptionalValues:
                 if stores or (self.is_member(key) and held.startswith(("map_", "set_"))):
                     if method.attr in ("get", "setdefault", "pop", "add", "remove", "discard"):
                         slots = [key, *slots[1:]]
-                if self.is_tuple(key := self._key(held)) and held.startswith(("map_", "set_")):
+                if method.attr in ("update", "extend") and len(new.args) == 1 and self._takes_type(new.args[0], held):
+                    slots = [held]
+                if self._converter._is_instance(key := self._key(held)) and held.startswith(("map_", "set_")):
                     if method.attr in ("get", "setdefault", "pop", "add", "remove", "discard"):
                         slots = [key, *slots[1:]]
             else:
@@ -1647,7 +1708,7 @@ class OptionalValues:
             if struct_info is None:
                 slots = converter._param_types.get(name, [])
             elif struct_info.get("is_dataclass") or struct_info.get("is_namedtuple"):
-                slots = list(struct_info["instance_vars"].values())
+                slots = list(struct_info["given"].values())
             else:
                 callee = f"{name}_new"
                 slots = converter._param_types.get(callee, [])
