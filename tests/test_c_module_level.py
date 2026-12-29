@@ -34,7 +34,7 @@ def test_constants_are_folded_into_static_declarations() -> None:
         ("X: int = f()\ndef f() -> int:\n    return 1\n", "f() runs before the module defines 'f'"),
         ("X: int = 1 // 0\n", "raises ZeroDivisionError"),
         ("X: int = 2 ** 64\n", "needs more than 64 bits"),
-        ("R: float = 2\n", "annotated float but holds the int 2"),
+        ("R: float = 2\nprint(R)\n", "annotated float but holds the int 2"),
     ],
 )
 def test_module_statements_are_refused(module: str, message: str) -> None:

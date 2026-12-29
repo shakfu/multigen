@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from multigen.backends.registry import registry
 from multigen.pipeline import BuildMode, MultiGenPipeline, PipelineConfig
 
 PAIRS = [(7, 2), (-7, 2), (7, -2), (-7, -2), (6, 3), (-6, 3), (0, -5), (1, -1)]
@@ -174,6 +175,7 @@ def main() -> int:
 """
 
 
+@pytest.mark.skipif(not registry.has_backend("llvm"), reason="llvmlite not installed")
 @pytest.mark.skipif(shutil.which("clang") is None, reason="clang not available")
 def test_llvm_zero_divisor_exits_like_uncaught_exception(tmp_path: Path) -> None:
     """sdiv by zero is undefined behaviour; the program must stop with Python's error and status."""

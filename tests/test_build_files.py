@@ -10,6 +10,7 @@ import pytest
 from multigen.backends.base import CompilationResult
 from multigen.backends.c.builder import CBuilder
 from multigen.backends.llvm.builder import LLVMBuilder
+from multigen.backends.registry import registry
 from multigen.common.makefilegen import MakefileGenerator, check_make_safe
 from multigen.pipeline import BuildMode, MultiGenPipeline, PipelineConfig
 
@@ -66,6 +67,8 @@ def test_cli_makefile_builds_and_runs(tmp_path: Path, target: str) -> None:
     missing = [tool for tool in tools if not shutil.which(tool)]
     if target == "llvm" and not shutil.which(LLVMBuilder().llc_path):
         missing.append("llc")
+    if not registry.has_backend(target):
+        missing.append(f"the {target} backend")
     if missing:
         pytest.skip(f"{', '.join(missing)} not available")
 
@@ -108,6 +111,8 @@ def test_cli_keeps_backend_build_file_name(tmp_path: Path, target: str, build_fi
 @pytest.mark.parametrize("target", ["c", "cpp", "llvm"])
 def test_makefile_rejects_injected_target_name(tmp_path: Path, target: str) -> None:
     """A source filename becomes the Make target; Make syntax in it must not reach the Makefile."""
+    if not registry.has_backend(target):
+        pytest.skip(f"Backend {target} not available")
     src = tmp_path / "x$(shell touch pwned).py"
     src.write_text("def main() -> int:\n    print(1)\n    return 0\n")
 

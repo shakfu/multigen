@@ -276,6 +276,7 @@ These are refused:
 - `from helper import n`, if a function or another file gives `n` a new value. Write `helper.n`.
 - `from a import f` where `a` is still running because it imports this file.
 - A class whose name another file uses for something else, since `repr()` shows the name.
+- A name that a file uses but only another file defines, which is a `NameError` in Python.
 - A module as a value, a file with the name of a standard module, and an installed package.
 
 ### Variables without a value in C

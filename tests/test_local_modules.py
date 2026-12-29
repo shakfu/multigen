@@ -75,6 +75,10 @@ PROGRAMS = {
         "program": "from a import (\n    f,\n    g,\n)\nimport a\nx = (a\n     .f(1) +\n     g(2))\ns = f'''{f(\n  1)} {x}\n'''\nprint(x, s)\n",
         "a": "def f(n: int) -> int:\n    return n\ndef g(n: int) -> int:\n    return n * 3\ndef x() -> int:\n    return 1\n",
     },
+    "quotedalias": {
+        "program": "import a\nlimit = 1\nPath = 2\nprint(a.total({'x': [3]}), limit, Path)\n",
+        "a": "from typing import Literal, Optional, TypeAlias, get_args\nPath = list[int]\nlimit = 4\nTable = dict[str, 'Path']\nSame: TypeAlias = 'Path'\nDeep = Optional['dict[str, \"Path\"]']\nKind = Literal['limit']\ndef total(t: Table) -> int:\n    return sum(sum(p) for p in t.values()) + limit\nprint(get_args(Kind))\nprint([eval(n) for n in (get_args(Table)[1], Same)])\nprint(eval(eval(get_args(Deep)[0].__forward_arg__).__args__[1]))\n",
+    },
     "raises": {
         "program": "import a\nprint('start')\na.f(0)\n",
         "a": "def f(n: int) -> int:\n    return 1 // n\n",
@@ -143,6 +147,19 @@ REFUSED = {
     "'f' stands for different things in two files": {
         "program": "import a\nfrom math import floor as f\nprint(f(2.5), a.f(2.5))\n",
         "a": "from math import ceil as f\n",
+    },
+    "'main' is not defined in this file, only in program.py (a.py, line 2)": {
+        "program": "import a\ndef main() -> int:\n    return 1\nprint(a.f())\n",
+        "a": "def f() -> int:\n    return main()\n",
+    },
+    "'y' is not defined in this file, only in a.py (program.py, line 3)": {
+        "program": "import a\n\nprint(y)\n",
+        "a": "y = 1\n",
+    },
+    "'C' is not defined in this file, only in b.py (a.py, line 3)": {
+        "program": "import a\nimport b\nprint(a.f(b.C()))\n",
+        "a": "from __future__ import annotations\n\ndef f(c: list['C']) -> int:\n    return 1\n",
+        "b": "class C:\n    pass\n",
     },
     "must stand at the top level of the file": {
         "program": "try:\n    import a\nexcept ImportError:\n    pass\n",

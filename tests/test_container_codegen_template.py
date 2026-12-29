@@ -221,6 +221,7 @@ def _assert_compiles(code: str, main_body: str) -> None:
             [
                 compiler,
                 "-std=c11",
+                "-D_POSIX_C_SOURCE=200809L",  # As CBuilder does: glibc declares sigjmp_buf only on request.
                 f"-I{runtime}",
                 str(path),
                 str(runtime / "multigen_error_handling.c"),

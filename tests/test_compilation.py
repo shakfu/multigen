@@ -50,7 +50,9 @@ def _ocaml_toolchain_available() -> bool:
 
 
 def toolchain_available(backend: str) -> bool:
-    """Report whether the compiler this backend shells out to is installed."""
+    """Report whether the backend is registered and the compiler it shells out to is installed."""
+    if not registry.has_backend(backend):
+        return False  # Python 3.14 has no llvmlite, though the LLVM tools may be there.
     if backend == "ocaml":
         return _ocaml_toolchain_available()
     compiler = BACKEND_COMPILERS.get(backend)

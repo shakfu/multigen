@@ -6,9 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from multigen.backends.registry import registry
 from multigen.pipeline import BuildMode, MultiGenPipeline, PipelineConfig
 
-pytestmark = pytest.mark.skipif(shutil.which("clang") is None, reason="clang not available")
+pytestmark = [
+    pytest.mark.skipif(shutil.which("clang") is None, reason="clang not available"),
+    pytest.mark.skipif(not registry.has_backend("llvm"), reason="llvmlite not installed"),
+]
 
 SOURCE = """\
 def half(n: int) -> float:

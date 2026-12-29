@@ -40,6 +40,7 @@ def _split_arguments(code: str, start: int) -> tuple[list[str], int]:
 def right_to_left(code: str) -> str:
     """Bind the arguments of each call that holds a call to a user function, last argument first."""
     user = {name for name in _DEFINED.findall(code) if name != "main"}
+    user.add("multigen_check_arguments")  # The arguments after it read the list that it checks.
     count = 0
 
     def calls_user(text: str) -> bool:

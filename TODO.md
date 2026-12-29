@@ -2,23 +2,13 @@
 
 ## Next: finish the C work in progress
 
-NUL characters, `RecursionError` and local modules are implemented and uncommitted, as are the five gaps before them (type aliases, `heapq`, `os.remove`, `sorted(d.items())`, an int in a float place). The full suite with `MULTIGEN_SANITIZE=1` gave 3,922 passed and 1 failed.
+- [ ] **Confirm the C work on Linux.** CI must run after the next push: `c676` and `c718` failed there on x86-64, where GCC evaluates arguments right to left. Both are fixed and pass the reversed-order check locally.
 
-- [ ] **Fix the stale test `test_module_statements_are_refused[R: float = 2...]`** (`tests/test_c_module_level.py:37`). Its program never uses `R`, so the constant is now converted. A program that prints `R` is still refused: make the test print it.
+- [ ] **C accepts 2 of 20 programs that we did not write**, against a bar of 15 (`docs/dev/c-external-programs.md`). With any standard-library import allowed, it accepts 0 of 20. The programs were checked, not run. Open: run the accepted ones against CPython, and list every blocker of each program, not only the first.
 
-- [ ] **Local modules: a quoted name inside an alias is not renamed.** With a name clash, `Table = dict[str, "Path"]` in an imported file keeps `Path`, and the program is refused. `visit_Assign` in `frontend/local_modules.py` must treat such a value as an annotation, and so must `X: TypeAlias = "..."`.
+- [ ] **Accept `__init__` without `-> None`.** It is the first refusal of 3 of the 20 programs, and its return type is always None. The shared validator refuses it.
 
-- [ ] **Local modules: a name that only another file defines gives a C compiler error.** `a.py` calls `main()` without defining it, which is a `NameError` in Python. Refuse it with the file and line.
-
-- [ ] **Run the checks not yet run on this work**: GCC 16, Python 3.14, the reversed argument order (`MULTIGEN_RIGHT_TO_LEFT=1`) for fixtures `c717` to `c737`, `make demo`, and Linux. Then run the full suite again.
-
-- [ ] **Test the C backend on 20 programs that we did not write.** Count how many compile unchanged and match CPython; 15 would make it useful. Rules, fixed before any result:
-  - Public repositories with a permissive licence, pinned to a commit. No compiler tests or benchmarks.
-  - Command-line programs of 50 to 1,000 lines with annotated functions, which import only the standard library and their own files.
-  - At most two from one repository, and at most five pure algorithms.
-  - Taken in the order the search gives them. List each skipped one with the rule it failed, and count those skipped for an installed package.
-  - Inputs are written before the program is compiled. Read each program before running it, and leave out any that use the network or change files outside their directory.
-  - Record every blocker of a failure, not only the first, and rank the missing features by how many programs each blocks.
+- [ ] **Infer types that annotations leave out**: a bare `dict` or `list`, a module variable set to `[]` or `{}`, and loop variables. It is the first refusal of 7 of the 20 programs.
 
 - [ ] **Decide on the direction of the C backend, after that test**: a separate `cgen` project, and whether it should also build extension modules for CPython. The backend imports about 30 lines from the rest of multigen; the shared validator, the tests and the CLI are the work.
 

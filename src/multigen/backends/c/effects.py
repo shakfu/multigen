@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Iterator
 
+from .call_arguments import SPREAD
 from .class_operators import implicit_methods, operands
 from .module_state import STATICS_CLASS
 from .plain_values import PlainValues
@@ -169,7 +170,9 @@ class EffectAnalysis:
     def _call_has_effects(self, call: ast.Call, is_str: Callable[[ast.expr], bool] | None) -> bool:
         func = call.func
         if isinstance(func, ast.Name):
-            if func.id.startswith("mgen_"):
+            if func.id == SPREAD:
+                return True  # It checks the length of a list before the other arguments read it.
+            if func.id.startswith("mgen_") and not func.id.startswith("mgen_heap"):
                 return False  # Generated classes and helpers only build, read or compare a value.
             if func.id in self._classes:
                 return bool({".__init__", ".__post_init__"} & self._impure)

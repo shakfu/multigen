@@ -29,6 +29,9 @@ jobs:
         # there. That is a supported configuration, not a broken one, and the
         # suite must pass without it.
         python-version: ["3.13", "3.14"]
+    env:
+      # .python-version pins 3.13, which `uv sync` and `uv run` follow otherwise.
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v7
 

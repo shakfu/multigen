@@ -11,6 +11,7 @@ What it cannot keep the meaning of is refused.
 from __future__ import annotations
 
 import ast
+import builtins
 import dataclasses
 import re
 import sys
@@ -24,6 +25,7 @@ from .diagnostics import Diagnostic
 
 _Function = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _Comprehension = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_GENERIC_TYPES = {"list", "dict", "set", "frozenset", "tuple", "type"}
 _STDLIB: frozenset[str] = frozenset(getattr(sys, "stdlib_module_names", sys.builtin_module_names))
 # Before 3.12 the names in an f-string have wrong positions, so the whole string is replaced.
 _FSTRINGS_LACK_POSITIONS = sys.version_info < (3, 12)
@@ -72,7 +74,7 @@ class _Module:
     inserted: dict[int, list[str]] = field(default_factory=dict)  # The files that an import statement runs first.
     names: dict[str, _Binding] = field(default_factory=dict)
     nested: set[str] = field(default_factory=set)  # Names bound in functions and classes.
-    free: set[str] = field(default_factory=set)  # Names bound nowhere in the file, such as builtins.
+    free: dict[str, ast.AST] = field(default_factory=dict)  # Names bound nowhere in the file, such as builtins.
     edits: list[_Edit] = field(default_factory=list)
 
     def refusal(self, node: ast.AST, message: str) -> UnsupportedFeatureError:
@@ -369,6 +371,19 @@ class _Program:
                 else:
                     yield alias.asname or alias.name, self.member(source_module, alias.name, module, stmt)
 
+    def refuse_names_of_other_files(self) -> None:
+        """Refuse a name that a file uses and only another file binds, which is a NameError in Python."""
+        everything = [self.main, *self.modules.values()]
+        for module in everything:
+            if "*" in module.names:
+                continue  # A star import of a standard module may bind it.
+            for name, node in module.free.items():
+                if name in module.names or hasattr(builtins, name):
+                    continue
+                other = next((m for m in everything if name in m.names), None)
+                if other is not None:
+                    raise module.refusal(node, f"'{name}' is not defined in this file, only in {other.path.name}")
+
     def choose_names(self) -> None:
         """Give each name a file binds one that means nothing else in the merged text."""
         everything = [self.main, *self.modules.values()]
@@ -413,7 +428,8 @@ class _Program:
         finders = [_Names(self, module) for module in everything]
         for module, finder in zip(everything, finders):
             finder.look()
-            module.free -= {"__name__"}
+            module.free.pop("__name__", None)
+        self.refuse_names_of_other_files()
         self.choose_names()
         for module in everything:
             for stmt in (n for n in ast.walk(module.tree) if isinstance(n, ast.ImportFrom)):
@@ -490,6 +506,8 @@ class _Names(ast.NodeVisitor):
         self._starts = module.offsets()
         self._editing = False
         self._inside: dict[int, str] | None = None  # New text for nodes of a string, which have no position.
+        self._string_node: ast.expr | None = None  # The outermost string around the current node.
+        self._in_type = False  # A string here holds a type.
         self._declared: dict[int, tuple[ast.AST, set[str]]] = {}  # Functions that set a name of another file.
 
     def look(self) -> None:
@@ -566,12 +584,10 @@ class _Names(ast.NodeVisitor):
 
     def _string(self, node: ast.expr, held: ast.expr, quoted: bool) -> None:
         """Visit an expression whose names have no position, and replace the whole of it if one changes."""
-        if self._inside is not None:
-            self.generic_visit(held) if held is node else self.visit(held)
-            return
-        self._inside = {}
+        around, outermost = self._inside, self._string_node
+        self._inside, self._string_node = {}, outermost or node
         self.generic_visit(held) if held is node else self.visit(held)
-        changed, self._inside = self._inside, None
+        changed, self._inside, self._string_node = self._inside, around, outermost
         if changed:
             text = ast.unparse(_Changed(changed).visit(held))
             self._replace(node, repr(text) if quoted else text)
@@ -682,19 +698,62 @@ class _Names(ast.NodeVisitor):
         """Visit an annotation, which may be a string or hold one."""
         if node is None:
             return
-        for part in ast.walk(node):
-            if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                try:
-                    self._string(part, ast.parse(part.value, mode="eval").body, quoted=True)
-                except SyntaxError:
-                    continue  # Such as the text of a Literal.
+        around, self._in_type = self._in_type, True
         self.visit(node)
+        self._in_type = around
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if not self._in_type or not isinstance(node.value, str):
+            return
+        try:
+            held = ast.parse(node.value, mode="eval").body
+        except SyntaxError:
+            return
+        self._string(node, held, quoted=True)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        """Visit `dict[str, "Path"]`, whose strings are types wherever it stands, or an ordinary subscript."""
+        generic = self._generic(node.value)
+        if generic is None:
+            self.generic_visit(node)
+            return
+        self.visit(node.value)
+        around, self._in_type = self._in_type, generic != "Literal"
+        if generic == "Annotated" and isinstance(node.slice, ast.Tuple):
+            self.visit(node.slice.elts[0])
+            self._in_type = False
+            for note in node.slice.elts[1:]:
+                self.visit(note)
+        else:
+            self.visit(node.slice)
+        self._in_type = around
+
+    def _generic(self, node: ast.expr) -> str | None:
+        """Return the name of a generic type of Python or its standard library, or None."""
+        base = node
+        while isinstance(base, ast.Attribute):
+            base = base.value
+        if not isinstance(base, ast.Name):
+            return None
+        binding = self._binding(base.id)
+        if binding is None:
+            return base.id if node is base and base.id in _GENERIC_TYPES else None
+        if not isinstance(binding, _Outside):
+            return None
+        full = binding.source + ast.unparse(node)[len(base.id) :]
+        return full.rpartition(".")[2] if full.partition(".")[0] in ("typing", "collections") else None
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self._annotation(node.annotation)
         self.visit(node.target)
-        if node.value is not None:
+        if ast.unparse(node.annotation).split(".")[-1].strip("'") == "TypeAlias":
+            self._annotation(node.value)
+        elif node.value is not None:
             self.visit(node.value)
+
+    def visit_TypeAlias(self, node: ast.AST) -> None:
+        self.visit(getattr(node, "name"))  # noqa: B009
+        self._annotation(getattr(node, "value"))  # noqa: B009
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         if _FSTRINGS_LACK_POSITIONS:
@@ -706,7 +765,7 @@ class _Names(ast.NodeVisitor):
         if node.id == "__name__" and self._module is not self._program.main:
             self._replace(node, repr(self._module.name))
         elif self._binding(node.id) is None:
-            self._module.free.add(node.id)
+            self._module.free.setdefault(node.id, self._string_node or node)
         elif self._editing and (new := self._new_name(node, node.id)) not in (None, node.id):
             self._replace(node, str(new))
 
