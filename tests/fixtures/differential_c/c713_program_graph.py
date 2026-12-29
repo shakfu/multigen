@@ -1,53 +1,13 @@
 """Shortest paths, components and search on a generated road map and a grid."""
 
+import heapq
 from collections import defaultdict, deque
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 
 class Edge(NamedTuple):
     to: int
     cost: int
-
-
-def _less(a: tuple[int, int], b: tuple[int, int]) -> bool:
-    return a < b
-
-
-def heappush(heap: list[tuple[int, int]], item: tuple[int, int]) -> None:
-    heap.append(item)
-    pos = len(heap) - 1
-    while pos > 0:
-        parent = (pos - 1) >> 1
-        if not item < heap[parent]:
-            break
-        heap[pos] = heap[parent]
-        pos = parent
-    heap[pos] = item
-
-
-def heappop(heap: list[tuple[int, int]]) -> tuple[int, int]:
-    last = heap.pop()
-    if not heap:
-        return last
-    top = heap[0]
-    end = len(heap)
-    pos = 0
-    child = 1
-    while child < end:
-        if child + 1 < end and not heap[child] < heap[child + 1]:
-            child += 1
-        heap[pos] = heap[child]
-        pos = child
-        child = 2 * pos + 1
-    heap[pos] = last
-    while pos > 0:
-        parent = (pos - 1) >> 1
-        if not last < heap[parent]:
-            break
-        heap[pos] = heap[parent]
-        pos = parent
-    heap[pos] = last
-    return top
 
 
 class Graph:
@@ -62,14 +22,14 @@ class Graph:
         best: dict[int, int] = {start: 0}
         heap: list[tuple[int, int]] = [(0, start)]
         while heap:
-            distance, node = heappop(heap)
+            distance, node = heapq.heappop(heap)
             if distance > best[node]:
                 continue
             for edge in self.edges[node]:
                 further = distance + edge.cost
                 if edge.to not in best or further < best[edge.to]:
                     best[edge.to] = further
-                    heappush(heap, (further, edge.to))
+                    heapq.heappush(heap, (further, edge.to))
         return best
 
     def components(self) -> list[list[int]]:
@@ -105,27 +65,30 @@ def build(nodes: int, roads: int) -> Graph:
     return graph
 
 
+Point = tuple[int, int]
+
+
 class Grid:
     def __init__(self, rows: list[str]) -> None:
         self.rows = rows
         self.height = len(rows)
         self.width = len(rows[0])
 
-    def find(self, mark: str) -> tuple[int, int] | None:
+    def find(self, mark: str) -> Optional[Point]:
         for y, row in enumerate(self.rows):
             x = row.find(mark)
             if x >= 0:
                 return (x, y)
         return None
 
-    def around(self, point: tuple[int, int]) -> list[tuple[int, int]]:
+    def around(self, point: Point) -> list[Point]:
         x, y = point
         steps = [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
         return [(a, b) for a, b in steps if 0 <= a < self.width and 0 <= b < self.height and self.rows[b][a] != "#"]
 
-    def path(self, start: tuple[int, int], goal: tuple[int, int]) -> list[tuple[int, int]]:
-        came: dict[tuple[int, int], tuple[int, int] | None] = {start: None}
-        queue: deque[tuple[int, int]] = deque([start])
+    def path(self, start: Point, goal: Point) -> list[Point]:
+        came: dict[Point, Optional[Point]] = {start: None}
+        queue: deque[Point] = deque([start])
         while queue:
             point = queue.popleft()
             if point == goal:
@@ -136,8 +99,8 @@ class Grid:
                     queue.append(near)
         if goal not in came:
             return []
-        path: list[tuple[int, int]] = []
-        at: tuple[int, int] | None = goal
+        path: list[Point] = []
+        at: Optional[Point] = goal
         while at is not None:
             path.append(at)
             at = came[at]

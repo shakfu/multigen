@@ -20,6 +20,7 @@ BUILTIN = frozenset(
         "ValueError",
         "TypeError",
         "RuntimeError",
+        "RecursionError",
         "NotImplementedError",
         "IndexError",
         "KeyError",

@@ -84,6 +84,9 @@ int multigen_isfile(const char* path);
  */
 int multigen_isdir(const char* path);
 
+/** Python os.remove(): raises the OSError of the failure. */
+void multigen_file_remove(const char* name);
+
 /**
  * Python os.path.getsize() equivalent
  * Returns file size in bytes or -1 on error

@@ -19,6 +19,9 @@ _BASE_FLAGS = [
     "-Werror=float-conversion",
     _POSIX_FEATURE_TEST,
     "-O2",
+    # arm64 compilers fuse a * b + c, which rounds once where Python rounds twice.
+    "-ffp-contract=off",
+    "-pthread",  # sys.setrecursionlimit() runs the program on a thread with a large stack.
 ]
 # The runtime's float // and % call fmod and floor, which live in libm.
 _BASE_LIBRARIES = ["m"]

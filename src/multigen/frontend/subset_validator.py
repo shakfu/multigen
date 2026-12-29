@@ -240,6 +240,8 @@ FORM_FORMAT = "format"  # `{x!r}`, and every format specification
 FORM_GLOBAL = "global"  # `global x`
 FORM_CALLABLES = "callables"  # `Callable[[int], str]`, lambdas, nested functions and `nonlocal`
 FORM_NAMED = "named"  # `x := value`
+FORM_TYPE_ALIAS = "type_alias"  # `type Point = tuple[int, int]`
+FORM_LOCAL_MODULES = "local_modules"  # `import helper`, a file beside the program; see local_modules.py
 FORM_NESTED_LOOPS = "nested_loops"  # several `for` clauses in a comprehension
 FORM_ENUM = "enum"  # classes that inherit from Enum
 FORM_EXIT = "exit"  # sys.exit() anywhere, and SystemExit
@@ -602,6 +604,8 @@ class StaticPythonSubsetValidator:
             if FORM_CLASS_OPERATOR in self.permitted_forms and isinstance(node, ast.MatMult):
                 return result
             if FORM_NAMED in self.permitted_forms and isinstance(node, ast.NamedExpr):
+                return result
+            if FORM_TYPE_ALIAS in self.permitted_forms and node_type.__name__ == "TypeAlias":
                 return result
             if node_type not in STRUCTURAL_AST_NODES:
                 # Unrecognised construct: reject rather than let it reach a
@@ -1369,6 +1373,7 @@ class StaticPythonSubsetValidator:
         extra = {"NotImplementedError"} if FORM_ABSTRACT_METHOD in self.permitted_forms else set()
         if FORM_EXCEPTION_CLASS in self.permitted_forms:
             extra |= {"AssertionError", "EOFError", "OSError", "IOError", "FileNotFoundError", "PermissionError"}
+            extra |= {"RecursionError"}
             extra |= {"NameError", "UnboundLocalError"}
         if FORM_EXIT in self.permitted_forms:
             extra.add("SystemExit")

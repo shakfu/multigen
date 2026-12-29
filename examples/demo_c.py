@@ -5,6 +5,7 @@ section it belongs to, or add a section and call it from main(). The output must
 be deterministic: tests/test_c_differential_probes.py compares it with CPython's.
 """
 
+import heapq
 import math
 import os
 import sys
@@ -14,8 +15,12 @@ from dataclasses import dataclass, field
 from enum import Enum, IntEnum, StrEnum, auto
 from typing import Callable, Iterator, NamedTuple, NoReturn, TextIO
 
+import demo_tree
+from demo_tree import Tree
+
 VERSION: str = "C backend"
 LIMIT: int = 10 * 3 + 2
+Road = tuple[float, str]
 
 
 def section(title: str) -> None:
@@ -795,6 +800,43 @@ def numbered(source: TextIO, target: TextIO = sys.stdout) -> int:
     return count
 
 
+def cheapest(roads: dict[str, list[Road]], start: str, goal: str) -> float:
+    """Dijkstra's algorithm, with a type alias and heapq."""
+    done: set[str] = set()
+    heap: list[Road] = [(0.0, start)]
+    while heap:
+        cost, town = heapq.heappop(heap)
+        if town == goal:
+            return cost
+        if town not in done:
+            done.add(town)
+            for step, near in roads.get(town, []):
+                heapq.heappush(heap, (cost + step, near))
+    return math.inf
+
+
+def size_text(size: float) -> str:
+    return f"{size:.1f} B" if size < 1024 else f"{size / 1024:.1f} KB"
+
+
+def heaps() -> None:
+    section("heaps and aliases")
+    roads: dict[str, list[Road]] = {"a": [(4.0, "c"), (1.5, "b")], "b": [(2.0, "c")]}
+    print(cheapest(roads, "a", "c"), cheapest(roads, "c", "a"), heapq.nlargest(2, [3, 9, 4]))
+    print(size_text(512), size_text(2048), sorted(roads.items())[0])
+
+
+def modules_and_recursion() -> None:
+    section("modules and recursion")
+    tree = Tree("root", [Tree("left", []), Tree("right", [Tree("leaf", [])])])
+    print(demo_tree.section(tree), tree.kids[0])
+    try:
+        demo_tree.endless(0)
+    except RecursionError as e:
+        print(e)
+    print(len("a\0b"), "a\0b" > "a", ["a\0b"])
+
+
 def files() -> None:
     section("files")
     path: str = "/tmp/multigen_demo.txt"
@@ -814,7 +856,8 @@ def files() -> None:
             print(f.read())
     except OSError as e:
         print(e)
-    print("arguments:", len(sys.argv) - 1)
+    os.remove(copy)
+    print(os.path.exists(copy), "arguments:", len(sys.argv) - 1)
     print("this goes to stderr", file=sys.stderr)
 
 
@@ -841,6 +884,8 @@ def main() -> None:
     functions()
     unnamed_results()
     exceptions()
+    heaps()
+    modules_and_recursion()
     files()
 
 

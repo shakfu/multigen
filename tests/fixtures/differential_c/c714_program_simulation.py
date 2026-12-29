@@ -1,5 +1,6 @@
 """An event-driven simulation of a bank: a heap of events, queues, and statistics."""
 
+import heapq
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -26,47 +27,6 @@ class Event:
     order: int
     kind: str
     customer: int
-
-
-def _less(a: Event, b: Event) -> bool:
-    return a < b
-
-
-def heappush(heap: list[Event], item: Event) -> None:
-    heap.append(item)
-    pos = len(heap) - 1
-    while pos > 0:
-        parent = (pos - 1) >> 1
-        if not item < heap[parent]:
-            break
-        heap[pos] = heap[parent]
-        pos = parent
-    heap[pos] = item
-
-
-def heappop(heap: list[Event]) -> Event:
-    last = heap.pop()
-    if not heap:
-        return last
-    top = heap[0]
-    end = len(heap)
-    pos = 0
-    child = 1
-    while child < end:
-        if child + 1 < end and not heap[child] < heap[child + 1]:
-            child += 1
-        heap[pos] = heap[child]
-        pos = child
-        child = 2 * pos + 1
-    heap[pos] = last
-    while pos > 0:
-        parent = (pos - 1) >> 1
-        if not last < heap[parent]:
-            break
-        heap[pos] = heap[parent]
-        pos = parent
-    heap[pos] = last
-    return top
 
 
 @dataclass
@@ -121,7 +81,7 @@ class Bank:
 
     def schedule(self, delay: float, kind: str, customer: int) -> None:
         self.made += 1
-        heappush(self.events, Event(self.now + delay, self.made, kind, customer))
+        heapq.heappush(self.events, Event(self.now + delay, self.made, kind, customer))
 
     def arrive(self, number: int) -> None:
         self.customers[number] = Customer(number, self.now, self.random.choice(list(SERVICES)))
@@ -144,7 +104,7 @@ class Bank:
     def run(self, customers: int) -> None:
         self.schedule(0.0, "arrive", 1)
         while self.events:
-            event = heappop(self.events)
+            event = heapq.heappop(self.events)
             self.now = event.time
             if event.kind == "arrive":
                 self.arrive(event.customer)
@@ -160,8 +120,7 @@ def main() -> None:
         bank = Bank(tellers, seed=42)
         bank.run(2000)
         print(f"{tellers} tellers: {bank.now:.1f} minutes, longest queue {bank.longest}")
-        for name in sorted(bank.stats):
-            stats = bank.stats[name]
+        for name, stats in sorted(bank.stats.items()):
             print(f"  {name:<10}{stats.count:>7}{stats.mean():>9.3f}{stats.deviation():>9.3f}{stats.largest:>9.2f}")
 
 

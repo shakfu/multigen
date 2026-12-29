@@ -1165,6 +1165,60 @@ if __name__ == "__main__":
 """
 
 
+HEAPS = """
+import heapq
+
+
+def shown(size: float) -> str:
+    return f"{size:.1f}"
+
+
+def main() -> None:
+    t: int = 0
+    heap: list[tuple[int, str]] = []
+    for i in range(ITERATIONS):
+        heapq.heappush(heap, (i * 7919 % 1000, "a text that is on the heap " + str(i)))
+        if len(heap) > 20:
+            t += len(heapq.heappop(heap)[1])
+            t += len(heapq.heapreplace(heap, (i % 10, str(i)))[1])
+            t += len(heapq.heappushpop(heap, (i % 13, str(i)))[1])
+        t += len(heapq.nsmallest(2, heap)) + len(shown(i % 100))
+    print(t > 0, len(heap))
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+RECURSION = """
+class Deep:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def down(self, texts: list[str], n: int) -> int:
+        inner = Deep(self.name + "x")
+        try:
+            return inner.down([*texts[-3:], inner.name[-20:]], n + 1) + len(inner.name)
+        except ValueError:
+            return 0
+
+
+def main() -> None:
+    caught = 0
+    for i in range(ITERATIONS // 100):
+        try:
+            print(Deep("a").down([], i))
+        except RecursionError:
+            caught += 1
+    print(caught)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
 PEAK = (
     "import resource, subprocess, sys; "
     "subprocess.run([sys.argv[1]], stdout=subprocess.DEVNULL, check=True); "
@@ -1216,8 +1270,10 @@ def _peak(source: str, iterations: int, tmp_path: Path) -> int:
         NAMED_TUPLES,
         SLICES,
         TEXTS,
+        HEAPS,
+        RECURSION,
     ],
-    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles linked optional tuples unnamed combined hierarchy members cleanup module closures changes named_tuples slices texts".split(),
+    ids="temporaries strings containers instances methods dicts shared removed shared_lists shared_dicts cycles linked optional tuples unnamed combined hierarchy members cleanup module closures changes named_tuples slices texts heaps recursion".split(),
 )
 def test_memory_does_not_grow(source: str, tmp_path: Path) -> None:
     """Twenty times the iterations keeps the peak within 1.5 times; leaking 16 bytes each would not."""

@@ -95,6 +95,21 @@ long long multigen_str_find(const char* str, const char* substring);
 long long multigen_str_len(const char* s);
 
 /**
+ * C ends a string at a 0 byte, so the character U+0000 is stored as the bytes C0 80, which UTF-8 never uses.
+ * Output turns them into a 0 byte, and input the reverse. The flag tells that some text may hold one.
+ */
+#define MGEN_NUL "\300\200"
+extern bool mgen_nul_seen;
+int mgen_order_with_nul(const char* a, const char* b);
+void multigen_text_write(FILE* f, const char* text);
+int multigen_printf(FILE* f, const char* format, ...) __attribute__((format(printf, 2, 3)));
+
+/* strcmp, which gives Python's code point order on UTF-8. */
+static inline int mgen_str_order(const char* a, const char* b) {
+    return __builtin_expect(mgen_nul_seen, 0) ? mgen_order_with_nul(a, b) : strcmp(a, b);
+}
+
+/**
  * What is known of the text a name or field holds, so that reading it by position does not start over each time.
  * The converter clears `text` at each store to the name or field. Nothing else changes its text.
  */

@@ -242,6 +242,14 @@ static inline long long multigen_floordiv_int(long long a, long long b) {
     return q;
 }
 
+/** An int stored as a float. Python keeps it an int, whose results a double gives exactly up to this size. */
+static inline double multigen_whole_float(long long n, int bits) {
+    if (n > (1LL << bits) || n < -(1LL << bits)) {
+        mgen_unsupported("an int too large for a float is stored where a float is declared");
+    }
+    return (double)n;
+}
+
 /**
  * Python ** on ints. A negative exponent yields a float in Python, which this int
  * expression cannot hold, so the program stops.

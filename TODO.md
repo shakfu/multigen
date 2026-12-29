@@ -1,5 +1,27 @@
 # TODO
 
+## Next: finish the C work in progress
+
+NUL characters, `RecursionError` and local modules are implemented and uncommitted, as are the five gaps before them (type aliases, `heapq`, `os.remove`, `sorted(d.items())`, an int in a float place). The full suite with `MULTIGEN_SANITIZE=1` gave 3,922 passed and 1 failed.
+
+- [ ] **Fix the stale test `test_module_statements_are_refused[R: float = 2...]`** (`tests/test_c_module_level.py:37`). Its program never uses `R`, so the constant is now converted. A program that prints `R` is still refused: make the test print it.
+
+- [ ] **Local modules: a quoted name inside an alias is not renamed.** With a name clash, `Table = dict[str, "Path"]` in an imported file keeps `Path`, and the program is refused. `visit_Assign` in `frontend/local_modules.py` must treat such a value as an annotation, and so must `X: TypeAlias = "..."`.
+
+- [ ] **Local modules: a name that only another file defines gives a C compiler error.** `a.py` calls `main()` without defining it, which is a `NameError` in Python. Refuse it with the file and line.
+
+- [ ] **Run the checks not yet run on this work**: GCC 16, Python 3.14, the reversed argument order (`MULTIGEN_RIGHT_TO_LEFT=1`) for fixtures `c717` to `c737`, `make demo`, and Linux. Then run the full suite again.
+
+- [ ] **Test the C backend on 20 programs that we did not write.** Count how many compile unchanged and match CPython; 15 would make it useful. Rules, fixed before any result:
+  - Public repositories with a permissive licence, pinned to a commit. No compiler tests or benchmarks.
+  - Command-line programs of 50 to 1,000 lines with annotated functions, which import only the standard library and their own files.
+  - At most two from one repository, and at most five pure algorithms.
+  - Taken in the order the search gives them. List each skipped one with the rule it failed, and count those skipped for an installed package.
+  - Inputs are written before the program is compiled. Read each program before running it, and leave out any that use the network or change files outside their directory.
+  - Record every blocker of a failure, not only the first, and rank the missing features by how many programs each blocks.
+
+- [ ] **Decide on the direction of the C backend, after that test**: a separate `cgen` project, and whether it should also build extension modules for CPython. The backend imports about 30 lines from the rest of multigen; the shared validator, the tests and the CLI are the work.
+
 ## Medium
 
 - [ ] **f-string format specs are wrong on every backend but C.** C++ and Go print wrong values (`{2**40:d}` is `0` in C++, `%` shifts later arguments); OCaml, Haskell and Rust fail to build; LLVM refuses f-strings. The shared `format_spec_to_printf` pastes the Python spec into printf. A computed width, as in `f"{n:>{w}}"`, is dropped without a diagnostic. Fixed in C by parsing the spec at conversion time.
@@ -44,6 +66,8 @@
 
 - [ ] **LLVM `print(len(xs))` fails**: "Print for type IRDataType.VOID not implemented".
 
+- [ ] **Fused `a * b + c` is unaudited outside C.** On arm64 it changes the last digit of a float result. C builds with `-ffp-contract=off` (`c722`).
+
 - [ ] **Dict iteration order is unaudited in Haskell and OCaml.** Haskell's `Data.Map` iterates in key order, not insertion order. LLVM, C++, Rust and Go record insertion order.
 
 - [ ] **`multigen check` omits a constraint diagnostic's remediation.** A two-`for` comprehension reports only "Validation failed for Comprehensions"; the constraint that names the cause ("One `for` clause per comprehension") is in `remediation` and never printed (`c96`).
@@ -70,12 +94,13 @@ Each form below is refused with a diagnostic, so none gives a wrong answer. They
 
 - [ ] **C refuses `--prefer container_mode=generated`.** Its templates fell behind the converter: list, dict and set programs failed to build. Support needs the templates brought level with the runtime containers, and tests that build in this mode.
 
-- [ ] **C ends a `str` at a NUL character.** `len(chr(0) + "a")` gives 1, where Python gives 2, and a literal `"\0"` has the same fault. `chr(0) == "\0"` works (`c65`). Input with a NUL stops the program (`c461`).
+- [ ] **C counts a generator expression as part of its function**, where CPython counts it as a call, so a recursion through `sum(f(x) for ...)` may go about twice as deep before `RecursionError`.
 
-- [ ] **Recursion without end overflows the C stack.** CPython raises `RecursionError`, which `except RuntimeError` catches.
 - [ ] **C refuses common methods and forms.** Each is refused with a diagnostic, so no answer is wrong, but ordinary programs stop at them: unions other than `T | None` (`c296`); `is` between two values that may be None (`c295`), and `None in xs`; a mutable or computed default value (`c282`); `except AttributeError`; a tuple slice, `+` or variable index (`c308`, `c314`), `f(**a, **b)` (`c678`), `**kwargs` with values of several types, a list after `*` for parameters with defaults (`c449`), `**rest` in a `match` pattern (`c443`), and `tuple[int, ...]` (`c310`); a sort key that changes an object (`c272`), or a tuple key that prints (`c286`); an augmented assignment to a slice (`c704`), `zip(*rows)`; an override that adds parameters (`c350`), two base classes (`c349`), `IntEnum` and the other enum kinds (`c407`); a file that is stored, returned or opened outside `with` (`c464`), and a file parameter that may be None (`c479`), `f.read(n)`; `t[k] /= v` (the shared validator cannot type a subscript target); a `for` loop over a concatenation or a set operator (the shared validator refuses it); `s.pop()` of a set; `reversed()` that is kept, or of a dict (`c328`); `n + (a < b)`; a `for` loop over a generator function's call; a `for` loop over a set of tuples that reads them, unless over `sorted()`; `Callable[..., R]`, a function value that is printed or used as a key, a lambda over a comprehension's variable (`c637`-`c642`), `partial`, `reduce` and `lru_cache`; an `__iter__` that is a generator, a slice of an instance, and a `__hash__` that computes (`c524`).
 
-- [ ] **Realistic C programs stop at five gaps.** Found by writing `c712`-`c715`: a type alias (`Point = tuple[int, int]`), `heapq`, `os.remove`, an `int` passed to a `float` parameter, and `sorted(d.items())` when the values have no order.
+- [ ] **C refuses some imports of local files**: inside a function, a class whose name two files use, `from m import n` where `n` changes later, and a file named like a standard module. Only the C backend merges local files.
+
+- [ ] **C refuses an int literal in a container of floats.** `[(0, start)]` for `list[tuple[float, str]]` and `{"a": 0}` for `dict[str, float]` need `0.0`. `heapq.merge`, `dict(<list of pairs>)`, `dataclasses.replace` and `isinstance(x, str)` are refused too.
 
 - [ ] **C refuses `==` of containers of two types (`c605`), `<` of lists, and dict comprehensions with float keys** (`c156`).
 

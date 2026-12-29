@@ -23,8 +23,8 @@ from collections.abc import Iterable
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any
 
-from ..converter_utils import escape_string_for_c_family
 from ..errors import UnsupportedFeatureError
+from .c_text import c_text
 from .call_arguments import SPREAD
 from .chained_comparisons import Once
 from .exception_classes import BUILTIN, EXIT
@@ -837,7 +837,7 @@ class OptionalValues:
                 f"{readable(ast.unparse(expr), self._tuples)} is None where the program needs a value of type {needed}"
             )
             text = f"line {getattr(expr, 'lineno', 0)}: {text}"
-            failure = f'mgen_unsupported("{escape_string_for_c_family(text)}")'
+            failure = f'mgen_unsupported("{c_text(text)}")'
         setattr(read, "failure", failure)  # noqa: B010
         return read
 
@@ -847,7 +847,7 @@ class OptionalValues:
 
     @staticmethod
     def _type_error(text: str, exact: bool = True) -> str:
-        return f'{"mgen_raise" if exact else "mgen_throw"}(MGEN_ERROR_TYPE, "{escape_string_for_c_family(text)}")'
+        return f'{"mgen_raise" if exact else "mgen_throw"}(MGEN_ERROR_TYPE, "{c_text(text)}")'
 
     def _checked(self, expr: ast.expr, text: str) -> ast.expr:
         """Rewrite an operand for which Python raises TypeError if it is None."""

@@ -8,6 +8,9 @@
 
 #include <stdbool.h>
 #include <stdarg.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 // Global error context
 multigen_error_context_t multigen_last_error = {MGEN_OK, "", NULL, 0, NULL};
@@ -134,6 +137,8 @@ const char* multigen_error_name(multigen_error_t code) {
             return "UnboundLocalError";
         case MGEN_ERROR_EXIT:
             return "SystemExit";
+        case MGEN_ERROR_RECURSION:
+            return "RecursionError";
         default:
             return "UnknownError";
     }
@@ -142,8 +147,7 @@ const char* multigen_error_name(multigen_error_t code) {
 // Exception handling implementation using setjmp/longjmp
 
 // Global exception stack
-mgen_exception_context_t mgen_exception_stack[MGEN_MAX_TRY_DEPTH];
-int mgen_exception_depth = -1;
+mgen_try_t* mgen_tries = NULL;
 
 mgen_temps_t mgen_temps;
 mgen_owner_t* mgen_owners;
@@ -196,16 +200,6 @@ static multigen_error_t mgen_current_type = MGEN_OK;
 static int mgen_current_exact = 0;
 static char* mgen_current_message = NULL;
 
-void mgen_exception_init(void) {
-    mgen_exception_depth = -1;
-    mgen_current_type = MGEN_OK;
-    free(mgen_current_message);
-    mgen_current_message = NULL;
-    for (int i = 0; i < MGEN_MAX_TRY_DEPTH; i++) {
-        mgen_exception_stack[i].active = 0;
-    }
-}
-
 static const void** shown;
 static size_t shown_count, shown_capacity;
 
@@ -226,26 +220,76 @@ void multigen_repr_leave(void) {
     shown_count--;
 }
 
-int mgen_try_push(void) {
-    if (mgen_exception_depth >= MGEN_MAX_TRY_DEPTH - 1) {
-        // Continuing would run the try without a frame, so its handlers could not fire.
-        fprintf(stderr, "MultiGen: Maximum try/catch nesting depth exceeded\n");
-        exit(1);
-    }
-    mgen_exception_depth++;
-    mgen_exception_stack[mgen_exception_depth].active = 1;
-    mgen_exception_stack[mgen_exception_depth].temps = mgen_temps.count;
-    mgen_exception_stack[mgen_exception_depth].owners = mgen_owners;
-    mgen_exception_stack[mgen_exception_depth].shown = shown_count;
-    return mgen_exception_depth;
+void mgen_try_push(mgen_try_t* frame) {
+    frame->outer = mgen_tries;
+    frame->depth = mgen_calls.depth;
+    frame->temps = mgen_temps.count;
+    frame->owners = mgen_owners;
+    frame->shown = shown_count;
+    mgen_tries = frame;
 }
 
 void mgen_try_pop(void) {
-    if (mgen_exception_depth >= 0) {
-        mgen_exception_stack[mgen_exception_depth].active = 0;
-        mgen_exception_depth--;
-    }
+    mgen_tries = mgen_tries->outer;
 }
+
+struct mgen_calls mgen_calls = {0, 1000};
+uintptr_t mgen_stack_end = 0;
+
+void mgen_too_deep(void) {
+    if (mgen_calls.depth <= mgen_calls.limit) mgen_unsupported("the recursion needs more than the 1 GB of stack it has here");
+    mgen_raise(MGEN_ERROR_RECURSION, "maximum recursion depth exceeded");
+    abort();  // Not reached.
+}
+
+void mgen_setrecursionlimit(long long limit) {
+    if (limit < 1) mgen_raise(MGEN_ERROR_VALUE, "recursion limit must be greater or equal than 1");
+    if (limit > INT32_MAX) mgen_throw(MGEN_ERROR_GENERIC, "Python int too large to convert to C int");
+    if (limit <= mgen_calls.depth) mgen_throw(MGEN_ERROR_RECURSION, "cannot set the recursion limit below the depth");
+    mgen_calls.limit = limit;
+}
+
+long long mgen_getrecursionlimit(void) {
+    return mgen_calls.limit;
+}
+
+#ifdef _WIN32
+int mgen_run_deep(int (*start)(int, char**), int argc, char** argv) {
+    return start(argc, argv);
+}
+#else
+#define MGEN_DEEP_STACK ((size_t)1 << 30)
+#define MGEN_STACK_LEFT ((size_t)256 << 10)  // For the runtime's functions, which do not check.
+
+static struct {
+    int (*start)(int, char**);
+    char** argv;
+    size_t stack;
+    int argc, status;
+} deep;
+
+static void* run_deep(void* unused) {
+    mgen_stack_end = (uintptr_t)__builtin_frame_address(0) - deep.stack + MGEN_STACK_LEFT;
+    deep.status = deep.start(deep.argc, deep.argv);
+    return unused;
+}
+
+int mgen_run_deep(int (*start)(int, char**), int argc, char** argv) {
+    pthread_attr_t attributes;
+    pthread_t thread;
+    deep.start = start;
+    deep.argc = argc;
+    deep.argv = argv;
+    if (pthread_attr_init(&attributes)) abort();
+    for (deep.stack = MGEN_DEEP_STACK; deep.stack > 4 * MGEN_STACK_LEFT; deep.stack /= 2) {
+        if (pthread_attr_setstacksize(&attributes, deep.stack)) continue;
+        if (pthread_create(&thread, &attributes, run_deep, NULL)) continue;
+        pthread_join(thread, NULL);
+        return deep.status;
+    }
+    mgen_unsupported("there is no memory for the program's stack");
+}
+#endif
 
 static void* mgen_current_object = NULL;
 const char* const* mgen_user_exceptions = NULL;
@@ -253,12 +297,12 @@ const char* const* mgen_user_exceptions = NULL;
 #define MGEN_EXIT_SHOWN 512  // An uncaught SystemExit shows its text and ends with status 1.
 
 static void throw_object(multigen_error_t type, const char* message, int exact, void* object) {
-    if (mgen_exception_depth < 0 && type == MGEN_ERROR_EXIT) {
+    if (!mgen_tries && type == MGEN_ERROR_EXIT) {
         fflush(stdout);
         if (exact == MGEN_EXIT_SHOWN) fprintf(stderr, "%s\n", message);
         exit(exact == MGEN_EXIT_SHOWN ? 1 : exact - 1);
     }
-    if (mgen_exception_depth < 0) {
+    if (!mgen_tries) {
         // No try block active: report and exit 1 like CPython. exit() flushes stdout; abort() lost it.
         fprintf(stderr, "Unhandled exception: %s: %s\n",
                 multigen_error_name(type), message ? message : "");
@@ -278,17 +322,18 @@ static void throw_object(multigen_error_t type, const char* message, int exact, 
         mgen_current_object = mgen_retain(object);
         mgen_release(old);
     }
-    int frame = mgen_exception_depth;
+    mgen_try_t* frame = mgen_tries;
     // The functions being left are still on the stack, so their locals can be dropped.
-    shown_count = mgen_exception_stack[frame].shown;
-    while (mgen_owners != mgen_exception_stack[frame].owners) {
+    shown_count = frame->shown;
+    while (mgen_owners != frame->owners) {
         mgen_owner_t* owner = mgen_owners;
         mgen_owners = owner->outer;
         owner->drop(owner->object);
     }
-    mgen_temps_release(mgen_exception_stack[frame].temps);
+    mgen_temps_release(frame->temps);
+    mgen_calls.depth = frame->depth;
     mgen_try_pop();
-    MGEN_LONGJMP(mgen_exception_stack[frame].env);
+    MGEN_LONGJMP(frame->env);
 }
 
 static void throw_message(multigen_error_t type, const char* message, int exact) {

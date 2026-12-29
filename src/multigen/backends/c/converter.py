@@ -35,7 +35,6 @@ from typing import Any
 
 from ...frontend.ast_analyzer import is_typevar_call
 from ..converter_utils import (
-    escape_string_for_c_family,
     get_augmented_assignment_operator,
     get_standard_binary_operator,
     get_standard_comparison_operator,
@@ -44,6 +43,7 @@ from ..converter_utils import (
 )
 from ..errors import SourceLocation, TypeMappingError, UnsupportedFeatureError
 from ..preferences import BackendPreferences, CPreferences
+from .c_text import NUL, c_size, c_text
 from .call_arguments import (
     ABSENT,
     CHECKED,
@@ -56,6 +56,7 @@ from .call_arguments import (
     rewrite_arguments,
     shown_call,
 )
+from .call_depth import count_calls
 from .chained_comparisons import Once, rewrite_chains
 from .class_members import SETTER, rewrite_members
 from .class_operators import ClassOperators, dataclass_option, field_option, implicit_methods, operands, prepare
@@ -77,6 +78,7 @@ from .exception_classes import (
 from .ext.stc.nested_containers import NestedContainerManager
 from .finally_blocks import LEFT, RAISES, Leave, RaiseAgain, finally_number, rewrite_finally
 from .function_values import ADDRESS, KEY, FunctionValues
+from .heap_functions import rewrite_heaps
 from .inheritance import CLASS_NAME, DOWN, IS, TEXT, UP, Hierarchy, cast, cast_to, refusal
 from .match_statements import rewrite_matches
 from .module_state import ENUM_PREFIX, GLOBAL_FIELD, MEMBER, PYTHON_MAIN, STATICS, STATICS_CLASS, bound_names
@@ -114,7 +116,9 @@ from .tuple_values import (
     is_tuple_helper,
     position,
 )
+from .type_aliases import rewrite_type_aliases
 from .unbound_names import BOUND, RAN, UnboundNames
+from .whole_floats import BITS, SHOWS, WholeFloats
 
 # C leaves a non-volatile local indeterminate after longjmp if it changed since setjmp.
 _VOLATILE_SCALARS = ("int", "long long", "double", "bool", "char*", "const char*")
@@ -996,7 +1000,7 @@ def _c_literal(value: Any) -> str:
         return "(-9223372036854775807LL - 1)" if value == -(2**63) else f"{value}LL"
     if isinstance(value, float):
         return repr(value)
-    return f'"{escape_string_for_c_family(value)}"'
+    return f'"{c_text(value)}"'
 
 
 def _readable_names(message: str) -> str:
@@ -1587,6 +1591,7 @@ class MultiGenPythonToCConverter:
             "TypeError": "MGEN_ERROR_TYPE",
             "RuntimeError": "MGEN_ERROR_RUNTIME",
             "NotImplementedError": "MGEN_ERROR_NOT_IMPLEMENTED",
+            "RecursionError": "MGEN_ERROR_RECURSION",
             "IndexError": "MGEN_ERROR_INDEX",
             "KeyError": "MGEN_ERROR_KEY",
             "ZeroDivisionError": "MGEN_ERROR_ZERO_DIVISION",
@@ -1676,6 +1681,7 @@ class MultiGenPythonToCConverter:
         self._described: set[str] = set()  # locals that may have an mgen_text_t
         self._descriptions: set[str] = set()  # those that have one
         self._described_fields: set[str] = set()
+        self._whole_fields: set[str] = set()  # float fields that may hold an int in Python
         self._borrowed_targets: set[str] = set()  # targets of the comprehensions being converted
         self._allocates = re.compile("")
         self._holding = False  # The running statement calls something that may release an instance it reads.
@@ -1696,6 +1702,9 @@ class MultiGenPythonToCConverter:
             table.clear()
         try:
             tree = ast.parse(source_code)
+            rewrite_type_aliases(tree)
+            self._whole_fields = WholeFloats(tree).fields
+            rewrite_heaps(tree)
             self.named_tuples = rewrite_named_tuples(tree)
             rewrite_formats(tree)
             rewrite_short_forms(tree)
@@ -2123,6 +2132,7 @@ class MultiGenPythonToCConverter:
             parts.extend([*constants, ""])
 
         # Convert functions and classes
+        main_given = any(isinstance(stmt, ast.FunctionDef) and stmt.name == "main" for stmt in node.body)
         bodies_at = len(parts)
         helpers: dict[str, ast.FunctionDef] = {}
         for stmt in node.body:
@@ -2144,7 +2154,7 @@ class MultiGenPythonToCConverter:
                     if code:
                         parts.extend([code, ""])
 
-        if not any(isinstance(stmt, ast.FunctionDef) and stmt.name == "main" for stmt in node.body):
+        if not main_given:
             parts.append(self._generate_main_function())
         self._convert_generated(parts, bodies_at, helpers)
         unused = {name for name in helpers if name in self.function_return_types}
@@ -2165,7 +2175,11 @@ class MultiGenPythonToCConverter:
         parts[declarations_at:declarations_at] = typedefs + containers
         parts.extend(self._own_key_definitions())
 
-        return _widen_python_int("\n".join(parts))
+        if any(NUL in part for part in parts):
+            parts.append("__attribute__((constructor)) static void mgen_note_nul(void) { mgen_nul_seen = true; }\n")
+        return count_calls(
+            _widen_python_int("\n".join(parts)), PYTHON_MAIN not in self.function_return_types and main_given
+        )
 
     def _convert_generated(self, parts: list[str], bodies_at: int, helpers: dict[str, ast.FunctionDef]) -> None:
         """Convert the classes added late, and each helper that converted code calls; leave the others in `helpers`."""
@@ -4535,7 +4549,7 @@ class MultiGenPythonToCConverter:
     def _convert_constant(self, expr: ast.Constant) -> str:
         """Convert constant values."""
         if isinstance(expr.value, str):
-            return f'"{escape_string_for_c_family(expr.value)}"'
+            return f'"{c_text(expr.value)}"'
         elif isinstance(expr.value, bool):
             return "true" if expr.value else "false"
         elif expr.value is None:
@@ -4958,6 +4972,8 @@ class MultiGenPythonToCConverter:
                 )
             if held in _SCALAR_TYPES and held != slot:
                 advice = self._bare_hint(slot) or f"convert it with {_python_type(slot).split('[')[0]}()"
+                if hasattr(expr, SHOWS):
+                    advice += f" ({getattr(expr, SHOWS)})"
                 raise UnsupportedFeatureError(
                     f"{ast.unparse(getattr(expr, 'shown', expr))} is {_article(held)} where {_article(slot)} is declared; {advice}"
                 )
@@ -5253,6 +5269,11 @@ class MultiGenPythonToCConverter:
         }
         steps = []
         for at, (field, c_type) in enumerate(fields.items()):
+            if c_type == "double" and field in self._whole_fields:
+                raise UnsupportedFeatureError(
+                    f"The field '{field}' of '{name}' may hold an int, which its repr() would show as a float: "
+                    f"store float() of it"
+                )
             read = f"x->{self._field_path(name, field)}"
             label = f"{', ' if at else ''}{field.removeprefix('__mgen_kw_')}="
             steps.append(f'multigen_sb_puts(&sb, "{label}");')
@@ -5589,9 +5610,9 @@ class MultiGenPythonToCConverter:
             if test in ("==", "!="):
                 for value, text, node in ((left, right, expr.comparators[0]), (right, left, expr.left)):
                     if isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 16:
-                        same = f"mgen_str_is({value}, {text}, {len(node.value.encode())})"
+                        same = f"mgen_str_is({value}, {text}, {c_size(node.value)})"
                         return same if test == "==" else f"(!{same})"
-            return f"(strcmp({left}, {right}) {test} 0)"
+            return f"({'strcmp' if test in ('==', '!=') else 'mgen_str_order'}({left}, {right}) {test} 0)"
 
         # Use standard operator mapping from converter_utils
         op = get_standard_comparison_operator(expr.ops[0])
@@ -6027,6 +6048,8 @@ class MultiGenPythonToCConverter:
                 return _typed("{0}", getattr(expr, "c_type", None) or "")
 
             # Handle type cast built-ins (but not bool - it uses runtime)
+            elif func_name == "float" and hasattr(expr, BITS):
+                return self._whole_float(expr.args[0], getattr(expr, BITS))
             elif func_name in ["float", "int", "str"]:
                 return self._convert_type_cast(func_name, expr.args)
 
@@ -6117,6 +6140,15 @@ class MultiGenPythonToCConverter:
         for index, c_type in enumerate(self._param_types.get(name, [])[: len(call.args)]):
             args[index] = _stored(self._coerce(call.args[index], args[index], c_type), c_type)
         return f"{name}({', '.join(args)})"
+
+    def _whole_float(self, value: ast.expr, bits: int) -> str:
+        """Convert an int for a place declared float, which WholeFloats found not to show the difference."""
+        held = self._value_type(value)
+        if held == "double":
+            return self._convert_expression(value)
+        if held not in ("int", "bool"):
+            raise UnsupportedFeatureError(f"{ast.unparse(value)} is {_article(held)} where a float is declared")
+        return f"multigen_whole_float({self._convert_expression(value)}, {bits})"
 
     def _convert_type_cast(self, cast_type: str, args: list[ast.expr]) -> str:
         """Convert Python type cast to C cast.
@@ -6298,7 +6330,7 @@ class MultiGenPythonToCConverter:
         def wins(value: str) -> str:
             if self._is_instance(c_type):
                 return self._comes_first(c_type[:-1], value, result, greater=func_name == "max")
-            return f"strcmp({value}, {result}) {sign} 0" if c_type == "char*" else f"{value} {sign} {result}"
+            return f"mgen_str_order({value}, {result}) {sign} 0" if c_type == "char*" else f"{value} {sign} {result}"
 
         # A str found in a list or variable may change later in the statement.
         final = f"mgen_str_copy({result})" if c_type == "char*" else self._hold_for_statement(c_type, result)
@@ -6351,7 +6383,7 @@ class MultiGenPythonToCConverter:
             if isinstance(given, ast.Constant) and given.value is None:
                 continue
             if isinstance(given, ast.Constant) and isinstance(given.value, str):
-                piece = (escape_string_for_c_family(given.value).replace("%", "%%"), [])
+                piece = (c_text(given.value).replace("%", "%%"), [])
             elif self._is_string_type(given):
                 piece = ("%s", [self._convert_expression(given)])
             else:
@@ -8409,8 +8441,7 @@ class MultiGenPythonToCConverter:
             if own := {c for n in wanted for c in self._exceptions.caught_by(n)} - set(wanted):
                 names = [*wanted, *sorted(own)]
             subclasses = {"OSError": ["FileNotFoundError", "PermissionError"], "NameError": ["UnboundLocalError"]}
-            if self._not_implemented:
-                subclasses["RuntimeError"] = ["NotImplementedError"]
+            subclasses["RuntimeError"] = ["RecursionError", *(["NotImplementedError"] if self._not_implemented else [])]
             for below in [n for w in wanted for n in subclasses.get(w, [])]:
                 names = sorted({*(names or wanted), below, *self._exceptions.caught_by(below)})
             if self._exits and (is_exception or "Exception" in names) and EXIT not in names:
@@ -8692,11 +8723,14 @@ class MultiGenPythonToCConverter:
     def _convert_stdlib_call(self, dotted: str, expr: ast.Call) -> str:
         """Convert a call to os.path.exists/isfile/isdir; refuse every other module function."""
         predicate = dotted.rsplit(".", 1)[-1]
-        if dotted not in _OS_PATH_PREDICATES or len(expr.args) != 1 or expr.keywords:
+        removes = dotted in ("os.remove", "os.unlink")
+        if (dotted not in _OS_PATH_PREDICATES and not removes) or len(expr.args) != 1 or expr.keywords:
             raise UnsupportedFeatureError(f"{dotted}() is not supported")
         if not self._is_string_type(expr.args[0]):
             raise UnsupportedFeatureError(f"{dotted}() takes a str here")
         self.includes_needed.add('#include "multigen_file_ops.h"')
+        if removes:
+            return f"multigen_file_remove({self._convert_expression(expr.args[0])})"
         return f"(multigen_{predicate}({self._convert_expression(expr.args[0])}) != 0)"
 
     def _convert_attribute(self, expr: ast.Attribute) -> str:
@@ -8881,7 +8915,7 @@ class MultiGenPythonToCConverter:
                 # Literal string part: escape for the C literal, then protect '%'
                 # from being read as a printf directive.
                 if isinstance(value.value, str):
-                    format_parts.append(escape_string_for_c_family(value.value).replace("%", "%%"))
+                    format_parts.append(c_text(value.value).replace("%", "%%"))
             elif isinstance(value, ast.FormattedValue):
                 self._check_percent(value)
                 value = copy.copy(value)
@@ -8968,7 +9002,9 @@ class MultiGenPythonToCConverter:
         if plain and not (kind == "float" and not type_char and match["prec"]):
             width = int(match["width"] or 0)
             prec = int(match["prec"]) if match["prec"] else -1
-            fill = "\\'" if fill == "'" else escape_string_for_c_family(fill)
+            if fill == "\0":
+                raise UnsupportedFeatureError(f"{shown}: a NUL character cannot fill a format")
+            fill = "\\'" if fill == "'" else c_text(fill)
             if kind == "str":
                 return f"multigen_pyformat_str({expr_code}, '{fill}', '{align}', {width}, {prec})"
             if not real:
@@ -8989,7 +9025,7 @@ class MultiGenPythonToCConverter:
             if not self._is_int_expr(value) or self._is_bool_expr(value) or self._has_effects(value):
                 raise UnsupportedFeatureError(f"{shown}: {ast.unparse(value)} must be an int without effects")
             sizes.append(f"multigen_spec_size({self._convert_expression(value)})")
-        flags = [f'"{escape_string_for_c_family(fill)}"', f"'{align}'", f"'{match['sign'] or '-'}'"]
+        flags = [f'"{c_text(fill)}"', f"'{align}'", f"'{match['sign'] or '-'}'"]
         flags += [str(int(bool(match["alt"]))), f"'{match['group']}'" if match["group"] else "0", *sizes, type_lit]
         function, cast_to_c = ("float", "(double)") if real else (kind, "(long long)" if kind == "int" else "")
         return f"multigen_spec_{function}({cast_to_c}({expr_code}), (multigen_spec_t){{{', '.join(flags)}}})"

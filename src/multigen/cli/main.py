@@ -17,20 +17,24 @@ import argparse
 import json
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 from .. import __version__
 from ..backends.preferences import BackendPreferences, PreferencesRegistry
 from ..backends.registry import registry
 from ..common import log
 from ..error_formatter import print_error, set_color_mode
-from ..errors import MultiGenError
+from ..errors import MultiGenError, UnsupportedFeatureError
 from ..frontend.static_profile import DEFAULT_PROFILE, profile_names
 
 # Import the pipeline and backends
 from ..pipeline import BuildMode, MultiGenPipeline, OptimizationLevel, PipelineConfig, PipelinePhase
 from .progress import progress_context
+
+if TYPE_CHECKING:
+    from ..frontend.static_validation import StaticValidationReport, StaticValidator
 
 BUILD_DIR = "build"
 
@@ -934,15 +938,10 @@ Optimization: -O0 (none), -O1 (basic), -O2 (moderate, default), -O3 (aggressive)
                     self.log.error(f"File not found: {input_path}")
                 continue
 
-            result = validator.validate_file(str(input_path))
-            if result.is_valid and profile.name == "c":
-                # The C converter decides what C translates; report what generation would refuse.
-                from ..backends.c.check import conversion_refusal
-
-                refusal = conversion_refusal(input_path.read_text())
-                if refusal:
-                    result.diagnostics.append(refusal)
-                    result.is_valid = False
+            if profile.name == "c":
+                result = self._check_for_c(validator, input_path)
+            else:
+                result = validator.validate_file(str(input_path))
             if not result.is_valid:
                 all_valid = False
 
@@ -979,6 +978,33 @@ Optimization: -O0 (none), -O1 (basic), -O2 (moderate, default), -O3 (aggressive)
             sys.stdout.write(json.dumps(payload, indent=2) + "\n")
 
         return 0 if all_valid else 1
+
+    @staticmethod
+    def _check_for_c(validator: "StaticValidator", input_path: Path) -> "StaticValidationReport":
+        """Validate a program with the files it imports, and report what the C converter refuses."""
+        from ..backends.c.check import as_diagnostic, conversion_refusal
+        from ..frontend.local_modules import merge_local_modules
+
+        source = input_path.read_text(encoding="utf-8")
+        try:
+            merged = merge_local_modules(input_path, source)
+        except UnsupportedFeatureError as e:
+            result = validator.validate_code("")
+            where = e.context.location
+            refusal = as_diagnostic(e)
+            other = where is not None and Path(where.filename) != input_path
+            result.diagnostics = [replace(refusal, file=where.filename if where and other else None)]
+            result.is_valid = False
+            return result
+        text = merged.source if merged else source
+        result = validator.validate_code(text)
+        found = conversion_refusal(text) if result.is_valid else None
+        if found:
+            result.diagnostics.append(found)
+            result.is_valid = False
+        if merged:
+            result.diagnostics = [merged.located(d) for d in result.diagnostics]
+        return result
 
     def backends_command(self, args: argparse.Namespace) -> int:
         """Execute backends command."""

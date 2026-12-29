@@ -1,5 +1,6 @@
 """Reads an access log, groups it, and prints a text report."""
 
+import os
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -86,7 +87,8 @@ def main() -> None:
                     print(f"line {number}: cannot read {line.strip()!r}", file=sys.stderr)
             else:
                 requests.append(request)
-    print(f"{len(requests):,} requests, {skipped} lines skipped, {human(float(sum(r.size for r in requests)))}")
+    os.remove(path)
+    print(f"{len(requests):,} requests, {skipped} lines skipped, {human(sum(r.size for r in requests))}")
     print()
     table("pages", Counter(r.path for r in requests).most_common(5), len(requests))
     table("hosts", Counter(r.host for r in requests).most_common(), len(requests))
@@ -103,7 +105,7 @@ def main() -> None:
         days.setdefault(r.day, set()).add(r.host)
         sizes[r.day] = sizes.get(r.day, 0) + r.size
     busiest = max(sizes, key=lambda day: sizes[day])
-    print("busiest:", busiest, human(float(sizes[busiest])), len(days[busiest]))
+    print("busiest:", busiest, human(sizes[busiest]), len(days[busiest]))
     words = " ".join(r.path.replace("/", " ").replace(".", " ") for r in requests).split()
     print(Counter(words).most_common(4))
 

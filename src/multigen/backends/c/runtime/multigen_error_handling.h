@@ -14,6 +14,7 @@
 #include <string.h>
 #include <errno.h>
 #include <setjmp.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,6 +41,7 @@ typedef enum {
     MGEN_ERROR_EOF = 16,            // EOFError
     MGEN_ERROR_NAME = 17,           // NameError
     MGEN_ERROR_UNBOUND_LOCAL = 18,  // UnboundLocalError, a NameError
+    MGEN_ERROR_RECURSION = 19,      // RecursionError, a RuntimeError
     MGEN_ERROR_USER = 100           // The program's own exception classes start here.
 } multigen_error_t;
 
@@ -134,8 +136,6 @@ const char* multigen_error_name(multigen_error_t code);
     } while(0)
 
 // Exception handling using setjmp/longjmp
-// Maximum nesting depth for try/catch blocks
-#define MGEN_MAX_TRY_DEPTH 16
 
 // Without the signal mask: macOS saves it for a plain setjmp, with two system calls for each try.
 #ifdef _WIN32
@@ -148,15 +148,16 @@ typedef sigjmp_buf mgen_jmp_buf;
 #define MGEN_LONGJMP(env) siglongjmp(env, 1)
 #endif
 
-// One active try block. A throw pops its frame before jumping, so a raise inside
-// a handler reaches the enclosing try and not the handler's own.
-typedef struct {
+// One active try block, a local of the function that has it. A throw pops its frame before jumping, so a raise
+// inside a handler reaches the enclosing try and not the handler's own.
+typedef struct mgen_try {
     mgen_jmp_buf env;
-    int active;
+    struct mgen_try* outer;
+    long long depth;  // Of the calls, for the recursion limit.
     size_t temps;  // What the try block had made and owned when it began; a throw drops the rest.
     struct mgen_owner* owners;
     size_t shown;  // How many instances repr() was in the middle of.
-} mgen_exception_context_t;
+} mgen_try_t;
 
 // Strings and containers the running statement made and has not freed; see multigen_scope.h.
 typedef struct {
@@ -245,19 +246,49 @@ typedef struct mgen_owner {
 
 extern mgen_owner_t* mgen_owners;
 
-// Global exception stack
-extern mgen_exception_context_t mgen_exception_stack[MGEN_MAX_TRY_DEPTH];
-extern int mgen_exception_depth;
+// The try blocks that are active, innermost first
+extern mgen_try_t* mgen_tries;
 
 /**
- * Initialize exception handling system
+ * Begin a try block
  */
-void mgen_exception_init(void);
+void mgen_try_push(mgen_try_t* frame);
+
+// Calls on the stack, of those that call_depth.py counts, and Python's limit for them.
+extern struct mgen_calls {
+    long long depth, limit;
+} mgen_calls;
+extern uintptr_t mgen_stack_end;  // Where mgen_run_deep() stops the program.
+
+__attribute__((cold)) _Noreturn void mgen_too_deep(void);
+
+static inline long long mgen_call_enter(long long count) {
+    long long depth = mgen_calls.depth;
+    mgen_calls.depth = depth + count;
+    if (__builtin_expect(depth + count > mgen_calls.limit, 0)) mgen_too_deep();
+    return depth;
+}
+
+// Stores the depth the function began with: subtracting would make each call wait for the one before it.
+static inline void mgen_call_leave(const long long* depth) {
+    mgen_calls.depth = *depth;
+}
+
+#define MGEN_CALL(count) \
+    __attribute__((cleanup(mgen_call_leave))) const long long __mgen_call = mgen_call_enter(count)
+
+// For a program that sets its limit, whose stack may end first.
+#define MGEN_DEEP_CALL(count) \
+    MGEN_CALL(count); \
+    if (__builtin_expect((uintptr_t)__builtin_frame_address(0) < mgen_stack_end, 0)) mgen_too_deep()
 
 /**
- * Push a new try block onto the exception stack
+ * Run main() on a stack of up to 1 GB
  */
-int mgen_try_push(void);
+int mgen_run_deep(int (*start)(int, char**), int argc, char** argv);
+
+void mgen_setrecursionlimit(long long limit);
+long long mgen_getrecursionlimit(void);
 
 /**
  * Start the repr() of an instance; 0 if it is already running, as in a cycle, which Python shows as "...".
@@ -266,7 +297,7 @@ int multigen_repr_enter(const void* object);
 void multigen_repr_leave(void);
 
 /**
- * Pop a try block from the exception stack
+ * End the innermost try block
  */
 void mgen_try_pop(void);
 
@@ -369,8 +400,9 @@ __attribute__((cold)) _Noreturn void mgen_unsupported(const char* message);
 // Macros for try/catch syntax
 #define MGEN_TRY \
     do { \
-        int _mgen_try_idx = mgen_try_push(); \
-        if (MGEN_SETJMP(mgen_exception_stack[_mgen_try_idx].env) == 0) {
+        mgen_try_t __mgen_try; \
+        mgen_try_push(&__mgen_try); \
+        if (MGEN_SETJMP(__mgen_try.env) == 0) {
 
 #define MGEN_CATCH(exception_type) \
         } else if (mgen_current_exception_type() == (exception_type)) {
@@ -387,7 +419,7 @@ __attribute__((cold)) _Noreturn void mgen_unsupported(const char* message);
         } else { \
             mgen_rethrow(); \
         } \
-        if (mgen_exception_depth == _mgen_try_idx) { \
+        if (mgen_tries == &__mgen_try) { \
             mgen_try_pop(); \
         } \
     } while(0)

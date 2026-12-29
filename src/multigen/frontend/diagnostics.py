@@ -98,6 +98,7 @@ class Diagnostic:
     remediation: Optional[str] = None
     # Supporting detail such as an inferred type or the offending identifier.
     evidence: dict[str, str] = field(default_factory=dict)
+    file: Optional[str] = None  # Set for a file that the checked one imports.
 
     @property
     def is_error(self) -> bool:
@@ -106,7 +107,7 @@ class Diagnostic:
 
     def format(self, path: Optional[str] = None) -> str:
         """Render as a conventional compiler diagnostic line."""
-        location = path or "<source>"
+        location = self.file or path or "<source>"
         if self.span is not None:
             location = f"{location}:{self.span}"
         return f"{location}: {self.severity.value}: [{self.rule_id}] {self.message}"
@@ -126,6 +127,7 @@ class Diagnostic:
                 "end_column": self.span.end_column,
             }
         for name, value in (
+            ("file", self.file),
             ("node_type", self.node_type),
             ("feature", self.feature),
             ("remediation", self.remediation),

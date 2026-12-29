@@ -130,6 +130,16 @@ class _ShortForms(ast.NodeTransformer):
         if self._pops_item(node):
             pair = ast.Tuple(list(self._popped(node)), ast.Load())
             return ast.fix_missing_locations(ast.copy_location(pair, node))
+        if (
+            called(node) in ("sorted", "min", "max")
+            and not self._defined & {"items", called(node)}
+            and self._pairs(node)
+        ):
+            # Its keys differ, so Python never compares two values, which may have no order.
+            first = ast.Subscript(ast.Name("item", ast.Load()), ast.Constant(0), ast.Load())
+            names = ast.arguments([], [ast.arg("item")], None, [], [], None, [])
+            node.keywords.insert(0, ast.keyword("key", ast.Lambda(names, first)))
+            ast.fix_missing_locations(node)
         given = [k for k in node.keywords if k.arg == "default"]
         if called(node) not in ("min", "max") or called(node) in self._defined or not given or len(node.args) != 1:
             return node
@@ -142,6 +152,13 @@ class _ShortForms(ast.NodeTransformer):
         made = self._with_default(node, node.args[0], given[0].value)
         setattr(made, "shown", shown)  # noqa: B010
         return ast.fix_missing_locations(ast.copy_location(made, node))
+
+    @staticmethod
+    def _pairs(node: ast.Call) -> bool:
+        """Report whether a call orders `d.items()` without a key."""
+        source = node.args[0] if len(node.args) == 1 else None
+        view = isinstance(source, ast.Call) and isinstance(source.func, ast.Attribute) and source.func.attr == "items"
+        return view and not source.args and all(k.arg != "key" for k in node.keywords)  # type: ignore[union-attr]
 
     def _pops_item(self, node: ast.expr) -> bool:
         return (

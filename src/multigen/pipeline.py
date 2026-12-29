@@ -33,6 +33,7 @@ from typing import Any, Optional, Union
 from .backends.preferences import BackendPreferences
 from .backends.registry import registry
 from .common import log
+from .errors import UnsupportedFeatureError
 from .pipeline_types import (
     AnalysisPhaseResult,
     BuildPhaseResult,
@@ -64,10 +65,11 @@ try:
         analyze_python_code,
     )
     from .frontend.base import AnalysisLevel, OptimizationLevel as FrontendOptimizationLevel
+    from .frontend.local_modules import MergedSource, merge_local_modules
     from .frontend.python_constraints import PythonConstraintChecker
     from .frontend.static_profile import default_profile_name, get_profile
     from .frontend.static_validation import StaticValidator
-    from .frontend.subset_validator import FORM_CLASS_MEMBER, FORM_REPEAT
+    from .frontend.subset_validator import FORM_CLASS_MEMBER, FORM_LOCAL_MODULES, FORM_REPEAT
     from .frontend.verifiers.theorem_prover import ProofStatus
 
     FRONTEND_AVAILABLE = True
@@ -376,11 +378,15 @@ class MultiGenPipeline:
             success=True, input_file=str(input_path), output_files={}, target_language=self.config.target_language
         )
 
+        self._merged: Optional[MergedSource] = None
         try:
             self.log.info(f"Starting pipeline conversion for: {input_path} -> {self.config.target_language}")
 
             # Read input file
             source_code = input_path.read_text()
+            if FRONTEND_AVAILABLE and FORM_LOCAL_MODULES in get_profile(self.config.validation_profile).permitted_forms:
+                self._merged = merge_local_modules(input_path, source_code)
+                source_code = self._merged.source if self._merged else source_code
 
             # Phase 1: Validation
             self.log.debug("Starting validation phase")
@@ -444,6 +450,11 @@ class MultiGenPipeline:
             result.errors.append(f"Pipeline error: {str(e)}")
             return result
 
+        finally:
+            if self._merged:
+                result.errors = [self._merged.readable(e) for e in result.errors]
+                result.warnings = [self._merged.readable(w) for w in result.warnings]
+
     def _validation_phase(self, source_code: str, input_path: Path, result: PipelineResult) -> bool:
         """Phase 1: Validate static-python style and translatability."""
         # Track validation state for typed result
@@ -489,7 +500,7 @@ class MultiGenPipeline:
                 # One pass runs the subset rules, the AST analyzer, the universal
                 # constraints and type inference over a single parse.
                 static_report = self.static_validator.validate_code(source_code)
-                diagnostics = list(static_report.diagnostics)
+                diagnostics = [self._merged.located(d) if self._merged else d for d in static_report.diagnostics]
                 warnings = list(static_report.warnings)
                 result.warnings.extend(warnings)
 
@@ -1104,7 +1115,8 @@ class MultiGenPipeline:
 
         except Exception as e:
             result.success = False
-            result.errors.append(f"Generation phase error: {str(e)}")
+            where = e.context.location if isinstance(e, UnsupportedFeatureError) and self._merged else None
+            result.errors.append(f"Generation phase error: {str(e)}{f' (line {where.line})' if where else ''}")
             return False
 
     def _build_phase(self, output_dir: Path, result: PipelineResult) -> bool:

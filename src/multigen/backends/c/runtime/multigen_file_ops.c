@@ -402,7 +402,13 @@ static void raise_io_error(const char* name) {
     mgen_raise(multigen_errno_to_error(err), text);
 }
 
+// Python refuses a name with a NUL character. Its text varies between versions.
+static void check_name(const char* name) {
+    if (strstr(name, MGEN_NUL)) mgen_throw(MGEN_ERROR_VALUE, "embedded null byte");
+}
+
 FILE* multigen_file_open(const char* name, const char* mode) {
+    check_name(name);
     FILE* f = fopen(name, mode);
     struct stat st;
     // fopen reads a directory without an error; Python's open() refuses it.
@@ -415,12 +421,16 @@ FILE* multigen_file_open(const char* name, const char* mode) {
     return f;
 }
 
+void multigen_file_remove(const char* name) {
+    check_name(name);
+    if (unlink(name) != 0) raise_io_error(name);
+}
+
 // Stop where a str cannot hold the text: C ends it at a NUL, and Python raises for bytes that are not UTF-8.
 static void check_text(const char* text, size_t size) {
     const unsigned char* p = (const unsigned char*)text;
     const unsigned char* end = p + size;
     while (p < end) {
-        if (*p == 0) mgen_unsupported("the input has a NUL character, which a str cannot hold here");
         if (*p < 0x80) {
             p++;
             continue;
@@ -438,12 +448,29 @@ static void check_text(const char* text, size_t size) {
 }
 
 long long multigen_file_write(FILE* f, const char* s) {
-    if (fputs(s, f) == EOF) raise_io_error(NULL);
+    if (mgen_nul_seen) multigen_text_write(f, s);
+    else fputs(s, f);
+    if (ferror(f)) raise_io_error(NULL);
     long long count = 0;
     for (const char* p = s; *p; p++) {
         if (((unsigned char)*p & 0xC0) != 0x80) count++;
     }
     return count;
+}
+
+// Replace each 0 byte of a buffer by the two bytes that stand for it in a str.
+static char* with_nuls(char* buf, size_t n) {
+    char* made = malloc(2 * n + 1);
+    if (!made) mgen_throw(MGEN_ERROR_MEMORY, "Failed to grow read buffer");
+    char* to = made;
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i]) *to++ = buf[i];
+        else memcpy(to, MGEN_NUL, 2), to += 2;
+    }
+    *to = '\0';
+    free(buf);
+    mgen_nul_seen = true;
+    return made;
 }
 
 // Read to EOF, or through the first line ending when one_line is set.
@@ -477,7 +504,7 @@ static char* read_text(FILE* f, int one_line) {
     }
     if (!plain) check_text(buf, n);
     buf[n] = '\0';
-    return buf;
+    return memchr(buf, 0, n) ? with_nuls(buf, n) : buf;
 }
 
 char* multigen_file_read(FILE* f) {
@@ -494,7 +521,7 @@ void multigen_file_close(FILE* f) {
 }
 
 char* multigen_input(const char* prompt) {
-    fputs(prompt, stdout);
+    multigen_text_write(stdout, prompt);
     fflush(stdout);
     char* line = read_text(stdin, 1);
     size_t size = strlen(line);

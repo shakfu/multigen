@@ -11,6 +11,7 @@ import ast
 from collections.abc import Iterator
 from typing import NamedTuple, TypeVar
 
+from .call_depth import GET_LIMIT, SET_LIMIT
 from .inheritance import refusal
 from .tuple_values import called
 
@@ -21,7 +22,8 @@ ARGUMENTS = "multigen_arguments"  # Returns list[str], as LINES does.
 LINES = "multigen_lines"
 INPUT = "multigen_input"
 FILE_TYPE = "mgen_file"  # The annotation of a parameter that takes a file.
-RETURNS = {ARGUMENTS: "vec_cstr", LINES: "vec_cstr", INPUT: "char*"}
+RETURNS = {ARGUMENTS: "vec_cstr", LINES: "vec_cstr", INPUT: "char*", SET_LIMIT: "void", GET_LIMIT: "int"}
+_SYSTEM = frozenset({"argv", *STREAMS, "setrecursionlimit", "getrecursionlimit"})
 STREAM_MODES = {PREFIX + name: mode for name, mode in STREAMS.items()}
 
 _FILE_TYPES = {"typing": {"TextIO", "IO"}, "io": {"TextIOWrapper", "TextIOBase"}}
@@ -55,7 +57,7 @@ class _SystemNames(ast.NodeTransformer):
             if isinstance(stmt, ast.Import):
                 self.modules |= {a.asname or a.name for a in stmt.names if a.name == "sys"} - bound
             elif isinstance(stmt, ast.ImportFrom) and stmt.module == "sys":
-                for alias in [a for a in stmt.names if a.name in {"argv", *STREAMS}]:
+                for alias in [a for a in stmt.names if a.name in _SYSTEM]:
                     name = alias.asname or alias.name
                     if name in bound:
                         raise refusal(stmt, f"'{name}' names sys.{alias.name} and something else; use another name")
@@ -66,7 +68,7 @@ class _SystemNames(ast.NodeTransformer):
         self.os_error = "IOError" not in bound
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
-        if isinstance(node.value, ast.Name) and node.value.id in self.modules and node.attr in {"argv", *STREAMS}:
+        if isinstance(node.value, ast.Name) and node.value.id in self.modules and node.attr in _SYSTEM:
             if not isinstance(node.ctx, ast.Load):
                 raise refusal(node, f"sys.{node.attr} cannot be given another value here")
             return _copied(ast.Name(PREFIX + node.attr, ast.Load()), node)
@@ -615,7 +617,7 @@ def _leads(stmt: ast.stmt) -> bool:
 
 def readable_streams(message: str) -> str:
     """Return a diagnostic with the source's names for those of the runtime."""
-    for name in ("argv", *STREAMS):
+    for name in _SYSTEM:
         message = message.replace(PREFIX + name, f"sys.{name}")
     message = message.replace(FILE_TYPE, "TextIO")
     return message.replace(INPUT, "input")

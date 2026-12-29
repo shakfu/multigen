@@ -442,7 +442,8 @@ char* multigen_chr(long long code) {
         abort();
     }
     unsigned char* p = (unsigned char*)out;
-    if (code < 0x80) {
+    if (code == 0) mgen_nul_seen = true;
+    if (code < 0x80 && code > 0) {
         *p++ = (unsigned char)code;
     } else if (code < 0x800) {
         *p++ = (unsigned char)(0xC0 | (code >> 6));
@@ -837,7 +838,7 @@ int multigen_cmp_string(const char* a, const char* b) {
     if (!a && !b) return 0;
     if (!a) return -1;
     if (!b) return 1;
-    return strcmp(a, b);
+    return mgen_str_order(a, b);
 }
 
 /**

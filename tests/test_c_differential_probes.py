@@ -114,6 +114,13 @@ REFUSED: dict[str, str] = {
     "c703_slice_from_dict": "Assigning d to a slice is not supported: use list(d)",
     "c704_augmented_slice": "Assigning to the slice xs[1:3] is not supported",
     "c705_slice_of_deque": "assigning to a slice of 'deque[int]' is not supported",
+    "c725_int_shown_from_float_place": "3 is an int where a float is declared; convert it with float() (`print(x)` may",
+    "c726_int_in_float_field_shown": "The field 'x' of 'P' may hold an int, which its repr() would show as a float",
+    "c727_int_product_in_float_place": "`w * h` may be 0, which a float shows as -0.0",
+    "c728_alias_of_itself": "the type alias 'Json' refers to itself",
+    "c729_alias_as_value": "the type alias 'Grid' is used as a value",
+    "c730_heapq_merge": "heapq.merge() is not supported",
+    "c731_heap_without_order": "'A' does not define __lt__(), which orders a heap",
     "c706_default_after_star": "Python takes default= only with one iterable, without `*`",
     "c671_default_of_another_type": "max(xs, default=0) may yield double or int",
     "c658_missing_global": "declare `global count`",
@@ -202,6 +209,7 @@ REFUSED: dict[str, str] = {
 # C must print every earlier line, then stop with exit status 1.
 STOPS: dict[str, str] = {
     "c680_unpacked_into_another_type_stop": "multigen: the dict after `**` gives 'name' of f() a value of another type",
+    "c723_int_too_large_for_float_stop": "an int too large for a float is stored where a float is declared",
     "c702_star_of_one_str_stop": "min(*xs) or max(*xs) of one value, which Python reads as an iterable",
     "c29_overflow_uncatchable": "int result of * needs more than 64 bits",
     "c30_overflow_augmented": "int result of + needs more than 64 bits",
@@ -220,7 +228,6 @@ STOPS: dict[str, str] = {
     "c212_stop_exception_text": "may differ from CPython's",
     "c213_stop_dict_changed_same_size": "a dict's keys changed during iteration",
     "c52_stop_math_floor_beyond_64_bits": "int result of a float conversion needs more than 64 bits",
-    "c461_stop_nul_in_input": "multigen: the input has a NUL character",
     "c536_stop_unordered_set": "multigen: sorted() of a set: __lt__() leaves two elements unordered",
     "c495_stop_negative_width": "multigen: a computed width or precision is negative or too large",
     "c580_stop_deque_remove_text": "which may differ from CPython's: the element is not in deque",
@@ -233,17 +240,20 @@ STDIN: dict[str, str] = {
     "c452_stdin_in_functions": "10\n11\nx\n\ny z\n",
     "c453_input": "Ann Lee\n 7 \n1\nx\n\n4",
     "c456_streams_in_module": "1 2\n3\n\n4 5 6\n",
-    "c461_stop_nul_in_input": "a\0b\n",
+    "c461_nul_in_input": "a\0b\n",
     "c468_file_parameters": "q w e\nr t\n",
     "c471_file_parameter_names": "in\r\nput",
     "c473_comprehension_over_stdin": "1\n2\n",
+    "c733_nul_characters": "l\0ine\nre\0\0st\0",
 }
 ARGUMENTS = {"c454_arguments": ["alpha", "12", "héllo"], "c455_main_takes_arguments": ["p", "q"]}
 SAME_STDERR = {"c454_arguments", "c456_streams_in_module", "c457_file_lines", "c471_file_parameter_names"}
 
 # examples/demo_c.py shows users what works today, so it must keep building and matching CPython.
 DEMO = Path(__file__).parent.parent / "examples" / "demo_c.py"
+# A program of several files has a directory with its name.
 PROBES = [*sorted(p for p in FIXTURES.glob("*.py") if p.stem not in REFUSED), DEMO]
+PROBES += sorted(p for p in FIXTURES.glob("*/*.py") if p.stem == p.parent.name)
 
 # Known failures, keyed by fixture stem. strict=True turns a fix into an XPASS
 # failure, so an entry must be deleted once its probe passes.

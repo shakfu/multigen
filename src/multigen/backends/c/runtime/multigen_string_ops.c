@@ -499,6 +499,45 @@ char* multigen_str_char_at(const char* p) {
 
 char mgen_ascii_chars[256];
 
+bool mgen_nul_seen = false;
+
+int mgen_order_with_nul(const char* a, const char* b) {
+    while (*a && *a == *b) a++, b++;
+    // C0 starts a NUL, which comes before every other character and after the end of a text.
+    int x = (unsigned char)*a == 0xC0 ? 1 : (unsigned char)*a * 2;
+    int y = (unsigned char)*b == 0xC0 ? 1 : (unsigned char)*b * 2;
+    return x - y;
+}
+
+void multigen_text_write(FILE* f, const char* text) {
+    for (const char* nul; mgen_nul_seen && (nul = strstr(text, MGEN_NUL)); text = nul + 2) {
+        fwrite(text, 1, (size_t)(nul - text), f);
+        fputc(0, f);
+    }
+    fputs(text, f);
+}
+
+int multigen_printf(FILE* f, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    int size;
+    if (!mgen_nul_seen) {
+        size = vfprintf(f, format, args);
+    } else {
+        va_list again;
+        va_copy(again, args);
+        size = vsnprintf(NULL, 0, format, again);
+        va_end(again);
+        char* text = malloc((size_t)size + 1);
+        if (!text) abort();
+        vsnprintf(text, (size_t)size + 1, format, args);
+        multigen_text_write(f, text);
+        free(text);
+    }
+    va_end(args);
+    return size;
+}
+
 // The character at p, as a string that is a constant or a temporary.
 static const char* char_text(const char* p) {
     if (!(*p & 0x80)) return mgen_ascii_char(*p);
@@ -919,7 +958,7 @@ bool multigen_str_isalnum(const char* s) { return every(s, is_alnum); }
 bool multigen_str_isspace(const char* s) { return every(s, py_isspace); }
 
 bool multigen_str_isascii(const char* s) {
-    while (*s && (unsigned char)*s < 0x80) s++;
+    while (*s && ((unsigned char)*s < 0x80 || strncmp(s, MGEN_NUL, 2) == 0)) s += *s & 0x80 ? 2 : 1;
     return !*s;
 }
 
@@ -953,7 +992,7 @@ typedef enum { TO_LOWER, TO_UPPER, TO_TITLE } case_t;
 
 // Append the mapping of the code point at p, which is `step` bytes of s.
 static void put_case(multigen_sb_t* sb, const char* s, const char* p, unsigned c, size_t step, case_t to) {
-    if (c < 0x80) {
+    if (c < 0x80 && step == 1) {
         char ascii = (char)(to == TO_LOWER ? (is_upper(c) ? c + 32 : c) : is_lower(c) ? c - 32 : c);
         sb_write(sb, &ascii, 1);
         return;

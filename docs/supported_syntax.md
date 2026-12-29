@@ -183,6 +183,25 @@ These are refused:
 - `f().popitem()`: bind the dict to a variable first.
 - `default=` in a lambda or in the iterable of a comprehension, unless its values are plain names or constants.
 
+### `heapq`, type aliases and `os.remove` in C
+
+- `heappush`, `heappop`, `heapify`, `heapreplace`, `heappushpop`, `nsmallest` and `nlargest` work on a list of `int`, `float`,
+  `str`, tuples, or instances with `__lt__`. `merge`, and a `heapq` function used as a value, are refused.
+- `Point = tuple[int, int]`, `Name: TypeAlias = str` and `type Pair = tuple[Name, int]` at module level name types. An alias
+  that refers to itself, has type parameters, or is used as a value is refused.
+- `os.remove(path)` and `os.unlink(path)` raise `FileNotFoundError` and the other `OSError`s with Python's text.
+
+### An `int` where a `float` is declared in C
+
+Python keeps the `int`: `print(x)` shows `3`, where a C `double` shows `3.0`. C converts it only if no use of the parameter,
+variable, field or result can show the difference:
+
+- Accepted uses: `/`, arithmetic with a value that is certain to be a `float`, comparisons, `f"{x:.2f}"`, `math.sqrt(x)`,
+  `int(x)`, `(x - y) ** 2` inside one of these, and passing it to another such place.
+- Refused: `print(x)`, `x * n`, `-x / 2` (0 would give `-0.0`), or storing it in a container. The diagnostic names the use.
+  Write `3.0`, or `float(n)`.
+- An int of more than 53 bits stops the program. The limit is lower where the program computes with such ints alone.
+
 ### `defaultdict`, `Counter` and `deque` in C
 
 Import them from `collections`, or write `collections.deque`. Annotate a variable, parameter, field or return value with its
@@ -241,6 +260,23 @@ These are refused:
 - A name that only one path binds, as in `if x: K = 1`, if a function uses it.
 - A `with` or `:=` that binds a global variable, and a `for` or `a, b = ...` that binds one which has no type yet.
 - A definition or import inside a statement.
+
+### Programs of several files in C
+
+`import helper`, `import helper as h`, `from helper import f as g`, `from helper import *`, packages and relative imports work
+for files beside the program. All files become one C program. Each file runs once, at its first import, and
+`if __name__ == "__main__":` in an imported file is skipped. Two files may use one name for different functions or
+variables. `helper.level = 2` changes the variable for every file. Modules may import each other with `import a`. A refusal
+gives the file and line.
+
+These are refused:
+
+- An import of a file inside a function, `if`, `try` or class, except under `if TYPE_CHECKING:` for a file that another
+  import runs.
+- `from helper import n`, if a function or another file gives `n` a new value. Write `helper.n`.
+- `from a import f` where `a` is still running because it imports this file.
+- A class whose name another file uses for something else, since `repr()` shows the name.
+- A module as a value, a file with the name of a standard module, and an installed package.
 
 ### Variables without a value in C
 
@@ -344,7 +380,13 @@ These are refused:
   the lines it left, in the same function or in one that calls it. Use `f.readlines()`.
 - An assignment to `sys.argv` or `sys.stdout`, `read(n)`, `seek`, `isatty` and binary files.
 
-Text must be UTF-8 without NUL characters; other input stops the program with status 1.
+Text must be UTF-8; other input stops the program with status 1.
+
+### Recursion in C
+
+A recursion deeper than the limit raises `RecursionError`, which `except RuntimeError` catches too. The limit is 1,000 calls,
+counted as CPython 3.13 does. `sys.setrecursionlimit(n)` changes it, and `sys.getrecursionlimit()` reads it. A program that
+sets the limit runs on a stack of up to 1 GB, and stops with status 1 if a recursion needs more.
 
 ### `sys.exit` in C
 

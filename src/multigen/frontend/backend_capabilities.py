@@ -44,6 +44,7 @@ from .subset_validator import (
     FORM_FORMAT,
     FORM_GLOBAL,
     FORM_INSTANCE_FIELD,
+    FORM_LOCAL_MODULES,
     FORM_LOOP_OVER_CALL,
     FORM_LOOP_OVER_ELEMENT,
     FORM_MATCH,
@@ -58,6 +59,7 @@ from .subset_validator import (
     FORM_TRY_ELSE,
     FORM_TRY_FINALLY,
     FORM_TUPLE,
+    FORM_TYPE_ALIAS,
 )
 
 MATRIX_PATH = Path(__file__).with_name("backend_capabilities.json")
@@ -104,6 +106,7 @@ PERMITTED_FORMS: dict[str, frozenset[str]] = {
             FORM_COLLECTIONS,
             FORM_GLOBAL,
             FORM_INSTANCE_FIELD,
+            FORM_LOCAL_MODULES,
             FORM_LOOP_OVER_CALL,
             FORM_LOOP_OVER_ELEMENT,
             FORM_MATCH,
@@ -116,6 +119,7 @@ PERMITTED_FORMS: dict[str, frozenset[str]] = {
             FORM_SORT_KEY,
             FORM_STARRED,
             FORM_TUPLE,
+            FORM_TYPE_ALIAS,
         }
     ),
 }

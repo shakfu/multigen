@@ -11,17 +11,22 @@ from ...frontend.diagnostics import Diagnostic, DiagnosticSeverity, RuleId, Sour
 from .converter import MultiGenPythonToCConverter
 
 
+def as_diagnostic(error: UnsupportedFeatureError) -> Diagnostic:
+    """Return a refusal as a diagnostic."""
+    location = error.context.location
+    return Diagnostic(
+        rule_id=RuleId.BACKEND_UNSUPPORTED,
+        severity=DiagnosticSeverity.ERROR,
+        message=f"The c backend cannot translate: {error}",
+        span=SourceSpan(line=location.line, column=location.column) if location else None,
+        evidence={"profile": "c"},
+    )
+
+
 def conversion_refusal(source: str) -> Optional[Diagnostic]:
     """Return the converter's first refusal of source as a diagnostic, or None if it converts."""
     try:
         MultiGenPythonToCConverter().convert_code(source)
     except UnsupportedFeatureError as e:
-        location = e.context.location
-        return Diagnostic(
-            rule_id=RuleId.BACKEND_UNSUPPORTED,
-            severity=DiagnosticSeverity.ERROR,
-            message=f"The c backend cannot translate: {e}",
-            span=SourceSpan(line=location.line, column=location.column) if location else None,
-            evidence={"profile": "c"},
-        )
+        return as_diagnostic(e)
     return None

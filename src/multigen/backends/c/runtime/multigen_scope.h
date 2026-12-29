@@ -194,10 +194,16 @@ static inline void mgen_check_set_size(ptrdiff_t now, ptrdiff_t before) {
     if (now != before) MGEN_RAISE(MGEN_ERROR_RUNTIME, "Set changed size during iteration");
 }
 
-/* Orders list[str] elements: strcmp on UTF-8 gives Python's code point order. */
+/* print() of a text that may hold a NUL character. */
+#undef printf
+#undef fprintf
+#define printf(...) multigen_printf(stdout, __VA_ARGS__)
+#define fprintf(...) multigen_printf(__VA_ARGS__)
+
+/* Orders list[str] elements. */
 #define MGEN_DEFINE_COMPARE_CSTR \
     static inline int mgen_compare_cstr(const void* a, const void* b) { \
-        return strcmp(cstr_str((const cstr*)a), cstr_str((const cstr*)b)); \
+        return mgen_str_order(cstr_str((const cstr*)a), cstr_str((const cstr*)b)); \
     }
 
 /* str.split(), the lines of a file and sys.argv, for a program that declares vec_cstr. */

@@ -15,8 +15,8 @@ import ast
 import copy
 from typing import TYPE_CHECKING
 
-from ..converter_utils import escape_string_for_c_family
 from ..errors import UnsupportedFeatureError
+from .c_text import c_text
 from .collection_types import DATA, SHARED
 from .inheritance import Hierarchy, refusal
 from .module_state import ENUM_PREFIX
@@ -378,7 +378,7 @@ class ClassOperators:
         func = ast.Attribute(held, method, ast.Load())
         setattr(func, "reads", reads)  # noqa: B010
         raised = "mgen_raise" if sure else "mgen_throw"
-        setattr(func, "failure", f'{raised}(MGEN_ERROR_TYPE, "{escape_string_for_c_family(text)}")')  # noqa: B010
+        setattr(func, "failure", f'{raised}(MGEN_ERROR_TYPE, "{c_text(text)}")')  # noqa: B010
         made = ast.copy_location(ast.Call(func, args, []), expr)
         ast.copy_location(func, expr)
         self._made.append((made, expr))
