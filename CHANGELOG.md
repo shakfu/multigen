@@ -154,6 +154,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Fixed
 
+- **C refused a chained comparison of a call in a class with a base or subclass** (`c738`), as in `0.0 <= float(x) < 1.0`. The variable made for the call was renamed as if it were a private name of the class.
+
 - **C freed no string temporaries, so a loop grew by its strings every iteration.** A str that one expression allocated and only reads is now freed after use: an f-string with a field, a concatenation, `str()` of a number, or a call to a `-> str` function whose every `return` gives such a value. Uses that free it are `print`, f-string fields, concatenation, comparison, `in` and `len` (`c198`). A loop of these temporaries kept a flat peak RSS from 1e5 to 1e6 iterations, where it had grown to 82MB; `tests/test_c_memory.py` checks this. Strings bound to names, stored, or passed to user functions still leak: freeing them needs escape analysis. Freeing at the point of use was chosen over reference counting, which would add a header to every str.
 
 - **C ran f-string fields, concatenation operands and string comparison operands in unspecified order.** They were C call arguments; they are now bound in Python's left-to-right order (`c198`).

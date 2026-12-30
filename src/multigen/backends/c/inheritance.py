@@ -215,7 +215,7 @@ class _PrivateNames(ast.NodeTransformer):
         self._prefix = f"_{name.removeprefix('__mgen_kw_').lstrip('_')}"
 
     def _spelled(self, name: str) -> str:
-        private = name.startswith("__") and not name.endswith("__") and not name.startswith("__mgen_kw_")
+        private = name.startswith("__") and not name.endswith("__") and not name.startswith("__mgen_")
         return self._prefix + name if private else name
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.expr:

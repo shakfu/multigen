@@ -4,11 +4,11 @@
 
 - [ ] **Confirm Python 3.14 in CI.** The first run on 3.14 stopped at mypy, which has no `llvmlite` there, so no test ran. The type check now runs on 3.13 only. The C work passes on Linux with 3.13.
 
-- [ ] **C accepts 2 of 20 programs that we did not write**, against a bar of 15 (`docs/dev/c-external-programs.md`). With any standard-library import allowed, it accepts 0 of 20. The programs were checked, not run. Open: run the accepted ones against CPython, and list every blocker of each program, not only the first.
+- [ ] **C accepts 2 of 20 programs that we did not write**, against a bar of 15 (`docs/dev/c-external-programs.md`). With any standard-library import allowed, it accepts 0 of 20. The programs were checked, not run. Every blocker is now listed: `__init__` and missing types give 7, four small features give 11, and 15 also needs dicts of mixed values, generators and `bytes`. Open: run the accepted ones against CPython.
 
-- [ ] **Accept `__init__` without `-> None`.** It is the first refusal of 3 of the 20 programs, and its return type is always None. The shared validator refuses it.
+- [ ] **Accept `__init__` without `-> None`.** It blocks 3 of the 20 programs, and its return type is always None. The shared validator refuses it.
 
-- [ ] **Infer types that annotations leave out**: a bare `dict` or `list`, a module variable set to `[]` or `{}`, and loop variables. It is the first refusal of 7 of the 20 programs.
+- [ ] **Infer types that annotations leave out**: a bare `dict` or `list`, a module variable set to `[]` or `{}`, and loop variables. It blocks 10 of the 20 programs, and is the only blocker left in 4 once `__init__` is accepted.
 
 - [ ] **Decide on the direction of the C backend, after that test**: a separate `cgen` project, and whether it should also build extension modules for CPython. The backend imports about 30 lines from the rest of multigen; the shared validator, the tests and the CLI are the work.
 

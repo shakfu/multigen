@@ -22,7 +22,7 @@ The bar set in `TODO.md` was 15 of 20. Both accepted programs are pure algorithm
 
 ## Sample 2
 
-The reason is the first refusal. Later refusals of the same program are unknown, except where two are listed.
+The reason is the first refusal. The section after this one lists the later ones.
 
 | | Program | Commit | Lines | First refusal |
 |-|-|-|-|-|
@@ -47,14 +47,48 @@ The reason is the first refusal. Later refusals of the same program are unknown,
 | 19 | `shrincsnet/shrincs.review` `findings/FND-007604/evidence/verify_p2mr_activation_offbyone.py` | `d7cde183ec` | 140 | bare `dict` annotation |
 | 20 | `pierrelgol/ustream` `ref.py` | `d855d1dc8b` | 75 | generator function |
 
-## Causes
+## Every blocker of sample 2
 
-| Cause | Programs |
+2026-12-30. A copy of each program was edited until `multigen check --profile c` accepted it. All 20 were accepted in the
+end. The edits were not checked against CPython.
+
+"Types" means a type that the reader can work out but C needs written: a bare `dict` or `list`, a variable that starts as
+`[]`, `{}` or `None`, or `d.get(k)` without a default.
+
+| | Blockers |
 |-|-|
-| Missing or bare type that Python does not need (`dict`, `[]`, `Any`, loop variable, `get`) | 7 |
-| `__init__` without `-> None` | 3 |
-| Exception type not supported (`KeyboardInterrupt`, `AttributeError`) | 2 |
-| Generator function or generator unpacking | 2 |
-| Other, one each: relative import, star import, `Literal` alias, `**` to a function value | 4 |
+| 1 | `AttributeError`; `tuple[T, ...]`; `type(x) is bool`; a property of a call's result; an int for a float parameter; types; a class in a function; a `Protocol` that classes do not name as a base |
+| 2 | relative import in the program itself; `@lru_cache`; integers over 64 bits |
+| 3 | star import; types |
+| 4 | types |
+| 5 | types; one variable with two types; a call with a missing argument, which is a bug in the program |
+| 6 | generator expression unpacked into names; types |
+| 7 | `KeyboardInterrupt`; `zip(*rows)`; types |
+| 8 | `__init__`; types |
+| 9 | dict with values of several types |
+| 10 | `__init__`; variable tuple index; types |
+| 11 | `__init__` |
+| 13 | alias of `Literal[...]` |
+| 14 | types |
+| 16 | types |
+| 17 | `Any`; `[]` as the default for a set; loop over a set |
+| 18 | `f(**args)` of a function value; `Any`; `d.pop(k, None)` of a list; `type(e).__name__`; one variable with two types |
+| 19 | dict with values of several types; `is True` |
+| 20 | generator function; `bytes` and binary files |
 
-`__init__` without `-> None` is the cheapest to fix: the return type is always None.
+Programs accepted as features are added, in this order:
+
+| Added | Accepted |
+|-|-|
+| today | 2 |
+| `__init__` without `-> None` | 3 |
+| types | 7 |
+| variable tuple index, star import, `Literal` alias, unpacked generator expression: one program each | 11 |
+| dicts with values of several types, `is True` | 13 |
+| `KeyboardInterrupt`, `zip(*rows)` | 14 |
+| generator functions that yield instances, `bytes`, binary files | 15 |
+
+Programs 1, 2, 5, 17 and 18 stay refused. Program 2 needs integers over 64 bits, 17 needs `Any` and the order of a set,
+and 5 calls a function with a missing argument.
+
+This order was chosen with the sample in view, so a new sample would score lower.
