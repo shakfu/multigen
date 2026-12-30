@@ -79,6 +79,7 @@ from .ext.stc.nested_containers import NestedContainerManager
 from .finally_blocks import LEFT, RAISES, Leave, RaiseAgain, finally_number, rewrite_finally
 from .function_values import ADDRESS, KEY, FunctionValues
 from .heap_functions import rewrite_heaps
+from .inferred_types import InferredTypes
 from .inheritance import CLASS_NAME, DOWN, IS, TEXT, UP, Hierarchy, cast, cast_to, refusal
 from .match_statements import rewrite_matches
 from .module_state import ENUM_PREFIX, GLOBAL_FIELD, MEMBER, PYTHON_MAIN, STATICS, STATICS_CLASS, bound_names
@@ -1713,6 +1714,7 @@ class MultiGenPythonToCConverter:
             tree = ast.parse(source_code)
             _annotate_constructors(tree)
             rewrite_type_aliases(tree)
+            InferredTypes(tree).write()
             self._whole_fields = WholeFloats(tree).fields
             rewrite_heaps(tree)
             self.named_tuples = rewrite_named_tuples(tree)

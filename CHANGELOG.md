@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 
+- **C finds types that a program leaves out**: `xs = []`, `d = {}`, `x = None`, `x = d.get(k)` and a bare `list`, `dict` or `set` annotation. `backends/c/inferred_types.py` writes the missing annotation before conversion, and only if all known uses agree. The converter then checks every value against it, so a wrong guess is refused. C now accepts 7 of the 20 programs in `docs/dev/c-external-programs.md`, up from 3.
+
 - **`__init__` may leave out `-> None`**, in every backend, because a constructor returns nothing else. Other methods and all parameters still need annotations.
 
 - **Readable C.** A last pass, `backends/c/readable.py`, keeps the program's comments, gives temporaries short names, drops redundant parentheses and casts, and writes one statement per line. It works on tokens after generation, so the converter's rules for order and ownership stay as they were. Printing a list, `d.get(k, default)` and returning an owned variable now call a function or macro instead of repeating its code.

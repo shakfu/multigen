@@ -2,11 +2,9 @@
 
 ## Next: finish the C work in progress
 
-- [ ] **Confirm Python 3.14 in CI.** The first run on 3.14 stopped at mypy, which has no `llvmlite` there, so no test ran. The type check now runs on 3.13 only. The C work passes on Linux with 3.13.
+- [ ] **Get CI green.** The run for `8f53748` tested everything on Linux with 3.13 and 3.14 and on macOS. Only the assembly comparison of `tests/test_c_readable.py` failed, on Linux: gcc picked other registers. It now compares calls there.
 
-- [ ] **C accepts 3 of 20 programs that we did not write**, against a bar of 15 (`docs/dev/c-external-programs.md`). With any standard-library import allowed, it accepts 0 of 20. The programs were checked, not run. Every blocker is now listed: missing types give 7, four small features give 11, and 15 also needs dicts of mixed values, generators and `bytes`. Open: run the accepted ones against CPython.
-
-- [ ] **Infer types that annotations leave out**: a bare `dict` or `list`, a module variable set to `[]` or `{}`, and loop variables. It blocks 10 of the 20 programs, and is the only blocker left in 4.
+- [ ] **C accepts 7 of 20 programs that we did not write**, against a bar of 15 (`docs/dev/c-external-programs.md`). With any standard-library import allowed, it accepts 0 of 20. The programs were checked, not run. Every blocker is now listed: four small features give 11, and 15 also needs dicts of mixed values, generators and `bytes`. Open: run the accepted ones against CPython, and measure a new sample.
 
 - [ ] **Decide on the direction of the C backend, after that test**: a separate `cgen` project, and whether it should also build extension modules for CPython. The backend imports about 30 lines from the rest of multigen; the shared validator, the tests and the CLI are the work.
 

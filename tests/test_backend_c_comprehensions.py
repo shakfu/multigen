@@ -253,10 +253,18 @@ def f(d: dict[str, int]) -> int:
         assert "map_str_int_iter __mgen_it = map_str_int_begin(d);" in c_code
         assert "char* k = __mgen_it.ref->first;" in c_code
 
-    def test_items_float_values_need_an_element_annotation(self):
-        """A bare `-> list` declares vec_int; the comprehension builds vec_double, which would not compile."""
-        python_code = """
+    def test_items_float_values_fill_in_a_bare_annotation(self):
+        """A bare `-> list` takes the type of the comprehension that it returns."""
+        c_code = self.converter.convert_code("""
 def f(d: dict[int, float]) -> list:
+    return [v for k, v in d.items()]
+""")
+        assert "vec_double* f(map_int_double* d)" in c_code
+
+    def test_items_float_values_do_not_fit_a_list_of_int(self):
+        """The comprehension builds a vec_double, which would not compile."""
+        python_code = """
+def f(d: dict[int, float]) -> list[int]:
     return [v for k, v in d.items()]
 """
         with pytest.raises(UnsupportedFeatureError, match="returns a vec_double but its annotation declares vec_int"):

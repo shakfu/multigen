@@ -1,4 +1,4 @@
-"""C159: a float appended to a bare `list` is refused; the message names the bare annotation, not int()."""
+"""C159: a bare `list` that floats are appended to holds floats."""
 
 
 def main() -> int:

@@ -1,4 +1,4 @@
-"""C389: an empty module list needs an annotation."""
+"""C389: an empty module list takes its type from what is appended."""
 
 xs = []
 

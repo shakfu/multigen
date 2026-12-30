@@ -52,6 +52,8 @@ The reason is the first refusal. The section after this one lists the later ones
 2026-12-30. A copy of each program was edited until `multigen check --profile c` accepted it. All 20 were accepted in the
 end. The edits were not checked against CPython.
 
+Found on 2026-12-30: with the types done, programs 3, 5, 6, 7 and 10 need no annotation once their other blockers are gone.
+
 "Types" means a type that the reader can work out but C needs written: a bare `dict` or `list`, a variable that starts as
 `[]`, `{}` or `None`, or `d.get(k)` without a default.
 
@@ -82,7 +84,7 @@ Programs accepted as features are added, in this order:
 |-|-|
 | at the time of the sample | 2 |
 | `__init__` without `-> None` (done) | 3 |
-| types | 7 |
+| types (done) | 7 |
 | variable tuple index, star import, `Literal` alias, unpacked generator expression: one program each | 11 |
 | dicts with values of several types, `is True` | 13 |
 | `KeyboardInterrupt`, `zip(*rows)` | 14 |

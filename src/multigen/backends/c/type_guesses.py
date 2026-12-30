@@ -39,6 +39,16 @@ _RESULTS |= {
 }
 
 
+_OPERATORS: dict[type[ast.operator], str] = {
+    ast.Add: "__add__",
+    ast.Sub: "__sub__",
+    ast.Mult: "__mul__",
+    ast.Div: "__truediv__",
+    ast.FloorDiv: "__floordiv__",
+    ast.Mod: "__mod__",
+    ast.Pow: "__pow__",
+    ast.MatMult: "__matmul__",
+}
 _TAKE_ELEMENT = {"append", "appendleft", "add", "insert", "remove", "index", "count", "discard"}
 
 
@@ -195,6 +205,14 @@ class Guesses:
         """Return the annotation of a name or field."""
         return next((found[0] for key in self._keys(target) if (found := self._known.get(key))), None)
 
+    def undeclare(self, target: ast.expr) -> None:
+        """Forget the type noted by declare()."""
+        self._known.pop(self.key(target), None)
+
+    def bindings(self, target: ast.expr) -> list[tuple[str, ast.expr]]:
+        """Return what is stored in a name in its own scope, or in a field, as part() takes it."""
+        return self._values.get(self.key(target), [])
+
     def _keys(self, target: ast.expr) -> list[_Key]:
         """Return the key of a field, or the keys of a name in its scope and those around it."""
         key = self.key(target)
@@ -291,6 +309,10 @@ class Guesses:
                 return found
         return None
 
+    def part(self, how: str, value: ast.expr) -> ast.expr | None:
+        """Return the type of a value, or of a part of it that `a, b = value` or a loop takes."""
+        return self._part(how, value)
+
     def _part(self, how: str, value: ast.expr) -> ast.expr | None:
         steps = how.split(".")
         name = called(value) if steps[0] else ""
@@ -308,8 +330,9 @@ class Guesses:
         for step in steps:
             if isinstance(value, ast.Tuple) and not how.startswith("each"):
                 return self.of(value.elts[int(step)]) if len(steps) == 1 and int(step) < len(value.elts) else None
-            _, args = parts(found)
-            found = args[int(step)] if int(step) < len(args) else None
+            name, args = parts(found)
+            at = 0 if name.lower() == "list" else int(step)
+            found = args[at] if at < len(args) else None
         return found
 
     def _made(self, name: str, elements: list[ast.expr]) -> ast.expr | None:
@@ -321,9 +344,28 @@ class Guesses:
     def _computed(self, expr: ast.BinOp) -> ast.expr | None:
         left, right = self.of(expr.left), self.of(expr.right)
         names = [parts(side)[0] for side in (left, right)]
+        if names[0] in self._classes or names[1] in self._classes:
+            return self._operator(expr.op, names[0]) if names[0] not in self._enums else None
+        if "bool" in names and not isinstance(expr.op, (ast.BitAnd, ast.BitOr, ast.BitXor)):
+            left, right = (parse("int") if n == "bool" else side for n, side in zip(names, (left, right)))
+            names = ["int" if n == "bool" else n for n in names]
         if "float" in names or (isinstance(expr.op, ast.Div) and names == ["int", "int"]):
             return parse("float")
         return left if left is not None and names[0] != "int" else right if names[1] != "int" else left
+
+    def line(self, name: str) -> list[str]:
+        """Return a class of the module and those that it inherits from, nearest first."""
+        found: list[str] = []
+        while name in self._classes and name not in found:
+            found.append(name)
+            name = next((ast.unparse(b) for b in self._classes[name].bases), "")
+        return found
+
+    def _operator(self, op: ast.operator, name: str) -> ast.expr | None:
+        """Return the type that a class gives for an operator, from the method that defines it."""
+        method = _OPERATORS.get(type(op), "")
+        methods = [s for c in self.line(name) for s in self._classes[c].body if isinstance(s, ast.FunctionDef)]
+        return next((s.returns for s in methods if s.name == method), None)
 
     def _called(self, call: ast.Call) -> ast.expr | None:
         name = called(call)
@@ -346,7 +388,9 @@ class Guesses:
             return element(found) if len(call.args) == 1 else found
         if name in ("abs", "sum", "round") and call.args:
             found = self.of(call.args[0])
-            return found if name == "abs" else element(found) if name == "sum" else parse("int")
+            if name == "round" and len(call.args) == 1:
+                return parse("int")
+            return element(found) if name == "sum" else found
         if not isinstance(call.func, ast.Attribute):
             return None
         method = call.func.attr

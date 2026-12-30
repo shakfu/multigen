@@ -21,7 +21,7 @@ def convert(body: str) -> str:
         "s: set[int] = set()\n    s.add(not False)",
         "xs: list[int] = [1, 2]\n    xs[0] = True",
         "d: dict[str, int] = {}\n    d['k'] = 2 > 1",
-        "xs = []\n    xs.append(True)",
+        "xs = []\n    xs.append(1)\n    xs.append(True)",
     ],
 )
 def test_bool_in_a_container_of_int_is_refused(body: str) -> None:
@@ -38,6 +38,7 @@ def test_bool_key_is_refused() -> None:
     "body",
     [
         "d = {}\n    d[1] = True",
+        "xs = []\n    xs.append(True)",
         "xs: list[list[bool]] = []",
         "d: dict[str, bool] = {}",
         "s: set[bool] = set()",

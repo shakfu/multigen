@@ -148,6 +148,17 @@ These are refused:
 A nested function that is only called costs no more than a function of the module. One that is used as a value is an object, and
 so is a variable that changes after a closure reads it.
 
+### Types that C finds without an annotation
+
+- `xs = []`, `d = {}`, `s = set()`: from what is stored in the variable or field, and from where it is returned or passed.
+- `x = None`: `T | None`, if every other value of `x` has the type `T`.
+- `x = d.get(k)`: `V | None`, for a dict of `V`.
+- A bare `list`, `dict` or `set`, as in `def f(d: dict)`: from the values that the calls pass and the function returns.
+- `[Dog(), Cat()]` holds the nearest class that both inherit from.
+
+All values must have one type. `xs.append(1)` and `xs.append(2.5)` on one list are refused, for Python prints `[1, 2.5]`. A field
+must get its first value directly in `__init__`.
+
 ### Nested containers in C
 
 A list or a dict holds containers of any type, to any depth: `dict[str, dict[str, int]]`, `dict[str, set[int]]`,
@@ -246,7 +257,7 @@ A scalar bound once is a C constant. Any other module variable is set in the sou
 and functions read it, change it, or assign it after `global`.
 
 - The value may be any expression: a literal, a call, an instance, another variable.
-- An annotation is needed only for an empty container, a comprehension and `None`.
+- An empty container and `None` need an annotation only if no later line shows the type.
 - `X: Final = v`, `A, B = 1, 2` and `A = B = 1` are accepted.
 
 Any other statement may stand at module level: loops, `if`, `try`, calls, stores such as `TABLE["a"] = 1`. A script
