@@ -128,6 +128,22 @@ static inline void* mgen_temp_hold(void* object) {
     __mgen_some; \
 })
 
+/* Free the temporaries made since the function began, or since the last use of this in it. */
+#define MGEN_FREE_TEMPS() mgen_temps_release(__mgen_scope.mark)
+
+/* The value of an owned variable, whose reference goes to the caller. */
+#define MGEN_MOVE(name) ({ \
+    __auto_type __mgen_moved = name; \
+    name = NULL; \
+    __mgen_moved; \
+})
+
+/* The same for a variable that MGEN_KEEP owns. */
+#define MGEN_MOVE_KEPT(name) ({ \
+    __mgen_kept_##name = NULL; \
+    name; \
+})
+
 /* Store an instance pointer. The value comes first: it may move the slot, or be reached through the old one. */
 #define MGEN_SET(slot, value) do { \
     void* __mgen_new = (value); \

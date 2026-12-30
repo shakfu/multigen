@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 
+- **Readable C.** A last pass, `backends/c/readable.py`, keeps the program's comments, gives temporaries short names, drops redundant parentheses and casts, and writes one statement per line. It works on tokens after generation, so the converter's rules for order and ownership stay as they were. Printing a list, `d.get(k, default)` and returning an owned variable now call a function or macro instead of repeating its code.
+
 - **C dict comprehensions iterate a list** (`c197`). The last C entry in `KNOWN_FAILURES`, `comprehension_filters.py`, now passes.
 
 - **C lists and dicts of class instances.** `list[P]`, `dict[int, P]` and `dict[str, P]` hold pointers to the shared instances, so `for p in ps: p.x += 1`, `q = ps[0]; q.x = 0` and `d["a"].x = 1` change the one object, as in Python (`c114`, `c189`). A class may hold a list of its own instances (`c190`). Methods, fields and calls reach through elements and call results (`ps[0].bump()`, `d.get(k, p).name`). Sets of instances and containers of NamedTuples are refused (`c194`, `c196`), as are printing them (`c195`) and `in`, `index` and `remove`, which need `==`. `make test-c-matrix` reads and stores a field of a list element for every value type and form.

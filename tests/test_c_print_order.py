@@ -46,8 +46,8 @@ def test_dict_get_of_instances_points_to_a_const_pointer() -> None:
     """Since version 14, gcc rejects `const P** = P**`; the pointer is const, not the instance."""
     code = MultiGenPythonToCConverter().convert_code(
         PRELUDE
-        + "def f(a: dict[str, Counter], b: dict[int, Counter], c: Counter) -> int:\n"
-        + "    return a.get('k', c).n + b.get(1, c).n\n"
+        + "def f(a: dict[str, Counter], b: dict[int, Counter], n: int) -> int:\n"
+        + "    return a.get(str(n), Counter()).n + b.get(n + 1, Counter()).n\n"
     )
     assert code.count("Counter* const* ") == 2
     assert "const Counter**" not in code

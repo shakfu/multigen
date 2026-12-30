@@ -18,7 +18,7 @@ _NAME = re.compile(r"\b[A-Za-z_]\w*\b")
 _BLOCK = re.compile(r"^#define i_type (\w+)\n(?:#define .*\n)+", re.M)
 _NOT_CALLS = ("mgen_destroy_", "mgen_traverse_")  # They pass each other to the runtime, which keeps its own stack.
 # Functions without a counterpart in Python.
-_UNCOUNTED = re.compile(r"\w+__any|mgen_fnv?_\w+|mgen_Statics\w*|make_\w+")
+_UNCOUNTED = re.compile(r"\w+__any|mgen_fnv?_\w+|mgen_Statics\w*|mgen_repr_\w+|make_\w+")
 
 
 def _reaching_a_cycle(calls: dict[str, set[str]]) -> set[str]:

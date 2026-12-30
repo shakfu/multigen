@@ -126,6 +126,11 @@ static inline const MGEN_STR_MAP_ENTRY* MGEN_STR_MAP_M(_get)(const MGEN_STR_MAP_
     return map->size ? *MGEN_STR_MAP_M(_slot)(map, key) : NULL;
 }
 
+static inline MGEN_STR_MAP_V MGEN_STR_MAP_M(_get_or)(const MGEN_STR_MAP_T* map, const char* key, MGEN_STR_MAP_V other) {
+    const MGEN_STR_MAP_ENTRY* found = MGEN_STR_MAP_M(_get)(map, key);
+    return found ? found->second : other;
+}
+
 static inline bool MGEN_STR_MAP_M(_contains)(const MGEN_STR_MAP_T* map, const char* key) {
     return MGEN_STR_MAP_M(_get)(map, key) != NULL;
 }

@@ -72,6 +72,11 @@ static inline const MGEN_ODICT_M(_value)* MGEN_ODICT_M(_get)(const MGEN_ODICT_T*
     return slot ? &self->data[slot->second] : NULL;
 }
 
+static inline MGEN_ODICT_V MGEN_ODICT_M(_get_or)(const MGEN_ODICT_T* self, MGEN_ODICT_K key, MGEN_ODICT_V other) {
+    const MGEN_ODICT_M(_value)* found = MGEN_ODICT_M(_get)(self, key);
+    return found ? found->second : other;
+}
+
 static inline int MGEN_ODICT_M(_contains)(const MGEN_ODICT_T* self, MGEN_ODICT_K key) {
     return MGEN_ODICT_JOIN(MGEN_ODICT_INDEX, _contains)(&self->index, key);
 }

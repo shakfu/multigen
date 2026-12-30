@@ -1688,6 +1688,7 @@ class MultiGenPythonToCConverter:
         self._releasing: set[str] = set()  # functions that may drop a reference a field or element holds
         self._borrowed_instances: set[str] = set()  # for targets that need no reference of their own
         self._bound_once: set[str] = set()  # locals whose C declaration is their only store
+        self.commented: set[int] = set()  # The lines of statements to mark for `readable`, which adds their comments.
         self._effects = EffectAnalysis(ast.Module(body=[], type_ignores=[]))
         self._changes = self._effects  # The same without output: what may change an object.
         self._catches = False  # The module has a try, so which exception comes first can show.
@@ -3323,6 +3324,8 @@ class MultiGenPythonToCConverter:
                 code = self._convert_statement_at(stmt)
         finally:
             self._holding = outer
+        if code and getattr(stmt, "lineno", None) in self.commented:
+            code = f"/*@{stmt.lineno}*/\n{code}"
         leaves = isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue))
         yields = isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Yield, ast.YieldFrom))
         if leaves or yields or not self._allocates.search(code):
@@ -6404,6 +6407,10 @@ class MultiGenPythonToCConverter:
             specs = [self._print_format(arg, c_arg) for arg, c_arg in zip(ast_args, converted_args)]
             shown = self._printf(specs, separator, ending, output)
             return f"({{ {shown}; {flush} }})" if flush else shown
+        if len(ast_args) == 1 and not named and _is_container_type(held[0]) and not self._is_view_call(ast_args[0]):
+            text = self._container_repr(ast_args[0], held[0], self._keep_operand(ast_args[0], converted_args[0]))
+            shown = self._printf([("%s", text)], separator, ending, output)
+            return f"({{ {shown}; {flush} }})" if flush else shown
         # Python evaluates every argument before it formats any: a later argument may change a list.
         steps: list[str] = []
         builds: list[str] = []
@@ -6457,14 +6464,35 @@ class MultiGenPythonToCConverter:
         call = f"fprintf({output}, " if output else "printf("
         return f'{call}"{formats}"{"".join(f", {v}" for v in values)})'
 
+    def _is_view_call(self, arg: ast.expr) -> bool:
+        """Report whether an expression is d.keys() or d.values(), whose repr() names the view."""
+        return isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and bool(self._view_type(arg))
+
     def _container_repr(self, arg: ast.expr, c_type: str, value: str) -> str:
         """Return a C expression for Python's repr() of a container value, as a temporary."""
+        if _is_container_type(c_type) and not self._is_view_call(arg):
+            return f"{self._repr_function(arg, c_type)}({_address(value)})"
         sb = self._generate_temp_var_name("sb")
         self.includes_needed.add('#include "multigen_string_ops.h"')
         text = self._append_repr(arg, c_type, value, sb)
-        if self._view_type(arg) and isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute):
+        if self._is_view_call(arg) and isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute):
             text = f'multigen_sb_puts(&{sb}, "dict_{arg.func.attr}("); {text} multigen_sb_puts(&{sb}, ")");'
         return f"({{ multigen_sb_t {sb} = {{0}}; {text} multigen_sb_finish(&{sb}); }})"
+
+    def _repr_function(self, arg: ast.expr, c_type: str) -> str:
+        """Return the C function that gives the repr() of a container type; `arg` is for the messages."""
+        function = f"mgen_repr_{c_type}"
+        if function not in self._functions_of_class:
+            steps = self._append_repr(arg, c_type, "(*xs)", "sb")
+            self._used_containers.add(c_type)
+            self.function_return_types[function] = "char*"
+            self._param_types[function] = [f"{c_type}*"]
+            self._functions_of_class[function] = (
+                f"static char* {function}(const {c_type}* xs) {{\n    multigen_sb_t sb = {{0}};\n    {steps}\n"
+                "    return multigen_sb_finish(&sb);\n}\n"
+            )
+            self.includes_needed.add('#include "multigen_string_ops.h"')
+        return function
 
     def _append_repr(self, arg: ast.expr, c_type: str, value: str, sb: str) -> str:
         """Return C statements that append Python's repr() of a value of c_type to the builder sb."""
@@ -8243,6 +8271,9 @@ class MultiGenPythonToCConverter:
             )
         self._refuse_mistyped(expr.args[0], key_type)
         self._refuse_mistyped(expr.args[1], value_type)
+        simple = any(isinstance(a, (ast.Name, ast.Constant)) for a in expr.args)  # Else both may raise, in order.
+        if simple and not _is_container_type(value_type) and not any(map(self._has_effects, expr.args)):
+            return f"{map_type}_get_or({_address(obj)}, {args[0]}, {args[1]})"
         key, default, found = (self._generate_temp_var_name(n) for n in ("key", "default", "found"))
         key_decl = "const char*" if key_type == "char*" else key_type
         value_slot = _slot_type(value_type)

@@ -25,6 +25,7 @@ from ..base import AbstractEmitter
 from ..errors import UnsupportedFeatureError
 from ..preferences import BackendPreferences
 from .converter import MultiGenPythonToCConverter, _widen_python_int
+from .readable import comments_of, readable
 
 
 class CEmitter(AbstractEmitter):
@@ -64,7 +65,9 @@ class CEmitter(AbstractEmitter):
         # Note: semantic_mapping from Phase 4 available for future optimization
         try:
             # Try sophisticated py2c conversion first
-            return self.py2c_converter.convert_code(source_code)
+            comments = comments_of(source_code)
+            self.py2c_converter.commented = set(comments)
+            return readable(self.py2c_converter.convert_code(source_code), comments)
         except UnsupportedFeatureError as e:
             # Log detailed error and fail gracefully
             error_msg = f"C backend does not support: {e}"

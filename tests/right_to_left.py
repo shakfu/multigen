@@ -8,6 +8,7 @@ import re
 
 _TEXT = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''
 _CALL = re.compile(rf"{_TEXT}|(?<![\w.>])([A-Za-z_]\w*)\(")
+_COMMENT = re.compile(rf"({_TEXT})|//[^\n]*|/\*.*?\*/", re.DOTALL)
 _DEFINED = re.compile(r"^[A-Za-z_][\w ]*\*?\s+\**([A-Za-z_]\w*)\([^;{}]*\)\s*[;{]", re.MULTILINE)
 _NOT_CALLS = {"if", "for", "while", "switch", "return", "sizeof", "__typeof__", "assert"}
 
@@ -39,6 +40,7 @@ def _split_arguments(code: str, start: int) -> tuple[list[str], int]:
 
 def right_to_left(code: str) -> str:
     """Bind the arguments of each call that holds a call to a user function, last argument first."""
+    code = _COMMENT.sub(lambda m: m[1] or " ", code)  # An apostrophe in one would begin a literal.
     user = {name for name in _DEFINED.findall(code) if name != "main"}
     user.add("multigen_check_arguments")  # The arguments after it read the list that it checks.
     count = 0
