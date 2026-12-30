@@ -2,11 +2,27 @@
 
 ## Next: finish the C work in progress
 
-- [ ] **Get CI green.** The run for `8f53748` tested everything on Linux with 3.13 and 3.14 and on macOS. Only the assembly comparison of `tests/test_c_readable.py` failed, on Linux: gcc picked other registers. It now compares calls there.
+- [ ] **Get CI green.** The run for `8f53748` tested everything on Linux with 3.13 and 3.14 and on macOS. Only the assembly comparison of `tests/test_c_readable.py` failed, on Linux: gcc picked other registers. It now compares calls there, which only CI can confirm on x86-64. A push to `main` cancels the run in progress.
 
-- [ ] **C accepts 7 of 20 programs that we did not write**, against a bar of 15 (`docs/dev/c-external-programs.md`). With any standard-library import allowed, it accepts 0 of 20. The programs were checked, not run. Every blocker is now listed: four small features give 11, and 15 also needs dicts of mixed values, generators and `bytes`. Open: run the accepted ones against CPython, and measure a new sample.
+- [ ] **Measure a new sample of 20 outside programs** with `multigen check --profile c`. C accepts 7 of the 20 in sample 2 (`docs/dev/c-external-programs.md`), but that sample guided the work, so it no longer shows how C does on other code. Use the query and rules of sample 2, fixed before any result, and skip its programs. List every blocker, not only the first.
 
-- [ ] **Decide on the direction of the C backend, after that test**: a separate `cgen` project, and whether it should also build extension modules for CPython. The backend imports about 30 lines from the rest of multigen; the shared validator, the tests and the CLI are the work.
+- [ ] **Set the bar again after that sample.** It is 15 of 20. In sample 2, that needs every feature below; five programs stay refused.
+
+- [ ] **Accept four small features**, each the last blocker of one program in sample 2, for 11 of 20. Do first those that the new sample needs too:
+  - an index that is not a constant, for a tuple whose elements have one type: `RATES[tier]`
+  - `from collections import *`, for the names that the program uses
+  - an alias of `Literal["a", "b"]` as a type
+  - `a, b, c = (int(x) for x in parts)`
+
+- [ ] **Larger features, one or two programs each**: dicts with values of several types and `is True` (13 of 20), `KeyboardInterrupt` and `zip(*rows)` (14), generator functions that yield instances, `bytes` and binary files (15).
+
+- [ ] **Run accepted outside programs against CPython.** They were only checked, so each count is an upper bound. This runs code that we did not write, so it needs approval first.
+
+- [ ] **Type inference: known gaps** in `backends/c/inferred_types.py`. C refuses these, and an annotation fixes each: lists of functions, `deque()` and `defaultdict(int)` for a bare annotation, containers that hold `None`, and a field first set outside the top level of `__init__`.
+
+- [ ] **Decide on the direction of the C backend, after the new sample**: a separate `cgen` project, and whether it should also build extension modules for CPython. The backend imports about 30 lines from the rest of multigen; the shared validator, the tests and the CLI are the work.
+
+- [ ] **Readable C: what is left.** List literals and comprehensions are still `({ ... })` blocks, which needs a C syntax tree in the converter. Long lines are not wrapped. Module docstrings and comments on class fields are dropped.
 
 ## Medium
 
