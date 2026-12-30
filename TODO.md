@@ -2,7 +2,7 @@
 
 ## Next: finish the C work in progress
 
-- [ ] **Confirm the C work on Linux.** CI must run after the next push: `c676` and `c718` failed there on x86-64, where GCC evaluates arguments right to left. Both are fixed and pass the reversed-order check locally.
+- [ ] **Confirm Python 3.14 in CI.** The first run on 3.14 stopped at mypy, which has no `llvmlite` there, so no test ran. The type check now runs on 3.13 only. The C work passes on Linux with 3.13.
 
 - [ ] **C accepts 2 of 20 programs that we did not write**, against a bar of 15 (`docs/dev/c-external-programs.md`). With any standard-library import allowed, it accepts 0 of 20. The programs were checked, not run. Open: run the accepted ones against CPython, and list every blocker of each program, not only the first.
 
