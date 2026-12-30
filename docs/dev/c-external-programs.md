@@ -80,8 +80,8 @@ Programs accepted as features are added, in this order:
 
 | Added | Accepted |
 |-|-|
-| today | 2 |
-| `__init__` without `-> None` | 3 |
+| at the time of the sample | 2 |
+| `__init__` without `-> None` (done) | 3 |
 | types | 7 |
 | variable tuple index, star import, `Literal` alias, unpacked generator expression: one program each | 11 |
 | dicts with values of several types, `is True` | 13 |

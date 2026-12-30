@@ -1439,6 +1439,14 @@ _TEMPORARIES = (
 _RELEASE = "mgen_temps_release(__mgen_scope.mark);"
 
 
+def _annotate_constructors(tree: ast.Module) -> None:
+    """Write `-> None` on each `__init__` that leaves it out."""
+    for owner in ast.walk(tree):
+        for node in owner.body if isinstance(owner, ast.ClassDef) else ():
+            if isinstance(node, ast.FunctionDef) and node.name == "__init__" and node.returns is None:
+                node.returns = ast.copy_location(ast.Constant(None), node)
+
+
 def _own_expressions(stmt: ast.stmt) -> list[ast.expr]:
     """Return the expressions a statement evaluates itself, without those of the statements nested in it."""
     return [node for node in ast.iter_child_nodes(stmt) if isinstance(node, ast.expr)]
@@ -1703,6 +1711,7 @@ class MultiGenPythonToCConverter:
             table.clear()
         try:
             tree = ast.parse(source_code)
+            _annotate_constructors(tree)
             rewrite_type_aliases(tree)
             self._whole_fields = WholeFloats(tree).fields
             rewrite_heaps(tree)
@@ -3508,7 +3517,8 @@ class MultiGenPythonToCConverter:
 
         leaving = pops
         if self._in_constructor:
-            # The type checker allows only `return` or `return None` in __init__.
+            if stmt.value is not None and ast.unparse(stmt.value) != "None":
+                raise UnsupportedFeatureError(f"__init__ returns {ast.unparse(stmt.value)}: it may only return None")
             return f"{{ {leaving} {self._return_object} }}" if leaving else self._return_object
         ret_type = self.function_return_types.get(self.current_function or "", "int")
         none = stmt.value is None or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)

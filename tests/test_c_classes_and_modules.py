@@ -25,6 +25,11 @@ def convert(code: str) -> str:
             "class A:\n    def __init__(self) -> None:\n        self.n = 1\n\nclass M:\n    pass\n\nclass B(A, M):\n    pass\n",
             "'B' has the bases A, M; only one base class is supported",
         ),
+        (
+            "class A:\n    def __init__(self, n: int):\n        return n\n",
+            "__init__ returns n: it may only return None",
+        ),
+        ("class A:\n    def __init__(self) -> None:\n        return print(1)\n", r"__init__ returns print\(1\)"),
         ("import os\ndef f() -> int:\n    return os.getpid()\n", r"os.getpid\(\) is not supported"),
         ("import sys\ndef f() -> int:\n    return len(sys.path)\n", "sys.path is not supported"),
         ("from os.path import exists\n", "from os.path import exists is not supported"),

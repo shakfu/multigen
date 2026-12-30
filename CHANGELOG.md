@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 
+- **`__init__` may leave out `-> None`**, in every backend, because a constructor returns nothing else. Other methods and all parameters still need annotations.
+
 - **Readable C.** A last pass, `backends/c/readable.py`, keeps the program's comments, gives temporaries short names, drops redundant parentheses and casts, and writes one statement per line. It works on tokens after generation, so the converter's rules for order and ownership stay as they were. Printing a list, `d.get(k, default)` and returning an owned variable now call a function or macro instead of repeating its code.
 
 - **C dict comprehensions iterate a list** (`c197`). The last C entry in `KNOWN_FAILURES`, `comprehension_filters.py`, now passes.
@@ -153,6 +155,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
   The model over-approximates: an untracked value is a fresh symbol, a loop havocs what its body changes, and a list passed to a call or stored in a container has an unknown length. DISPROVED now means the access fails on every execution that reaches it. An access that fails only for some inputs (`a[i]` with unconstrained parameters) is UNKNOWN, since the caller may exclude those inputs. Without this rule every parameter-indexed access would be reported unsafe.
 
 ### Fixed
+
+- **C dropped the call in `return f()` of an `__init__`.** `return print(1)` printed nothing. C now refuses an `__init__` that returns anything except `None`.
 
 - **C refused a chained comparison of a call in a class with a base or subclass** (`c738`), as in `0.0 <= float(x) < 1.0`. The variable made for the call was renamed as if it were a private name of the class.
 

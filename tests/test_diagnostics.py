@@ -77,6 +77,9 @@ class TestValidatorDiagnostics:
         [
             ("def f(x) -> int:\n    return x\n", RuleId.UNANNOTATED_PARAMETER),
             ("def f(x: int):\n    return x\n", RuleId.MISSING_RETURN_ANNOTATION),
+            ("def __init__(x: int):\n    print(x)\n", RuleId.MISSING_RETURN_ANNOTATION),
+            ("class A:\n    def run(self):\n        print(1)\n", RuleId.MISSING_RETURN_ANNOTATION),
+            ("class A:\n    def __init__(self, x):\n        self.x = 1\n", RuleId.UNANNOTATED_PARAMETER),
             ("@weird\ndef f(x: int) -> int:\n    return x\n", RuleId.UNSUPPORTED_DECORATOR),
             ("async def f(x: int) -> int:\n    return x\n", RuleId.UNRECOGNIZED_CONSTRUCT),
             ("from enum import Enum\n\n\nclass S(Enum):\n    A = 0\n", RuleId.FEATURE_NOT_IMPLEMENTED),

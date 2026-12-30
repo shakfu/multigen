@@ -718,7 +718,10 @@ class StaticPythonSubsetValidator:
             description="Type-annotated function definitions",
             ast_nodes=[ast.FunctionDef],
             diagnose=self._diagnose_function_def,
-            constraints=["Must have type annotations", "No decorators except allowed ones"],
+            constraints=[
+                "Must have type annotations; `__init__` may leave out `-> None`",
+                "No decorators except allowed ones",
+            ],
             c_mapping="C function declarations",
             examples={
                 "valid": "def add(x: int, y: int) -> int:\n    return x + y",
@@ -1070,7 +1073,9 @@ class StaticPythonSubsetValidator:
 
     def _diagnose_function_def(self, node: ast.FunctionDef, context: ValidationContext) -> Optional[Diagnostic]:
         """Validate function definition constraints."""
-        if not node.returns:
+        # A constructor returns None, so its annotation says nothing.
+        makes = node.name == "__init__" and any(id(a) in context.receivers for a in node.args.args[:1])
+        if not node.returns and not makes:
             return self._diagnostic(
                 RuleId.MISSING_RETURN_ANNOTATION,
                 f"Function '{node.name}' at line {node.lineno} is missing return type annotation",
